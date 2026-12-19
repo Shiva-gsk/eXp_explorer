@@ -2272,5 +2272,3 @@ export const phase0Stages = stages.filter((s) => s.phase === 0)
 export const phase1Stages = stages.filter((s) => s.phase === 1)
 export const phase2Stages = stages.filter((s) => s.phase === 2)
 export const phase3Stages = stages.filter((s) => s.phase === 3)
-/** @deprecated temporary alias while the explorer migrates to phase3Stages. */
-export const previewStages = phase3Stages

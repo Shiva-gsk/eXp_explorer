@@ -9,7 +9,7 @@ const geistMono = Geist_Mono({ subsets: ['latin'], variable: '--font-geist-mono'
 export const metadata: Metadata = {
   title: 'eXpServer Explorer — Interactive internals for eXpServer',
   description:
-    'Explore eXpServer Phase 1 (Stages 6–13) plus a Load Balancing preview through interactive isometric diagrams, sequence views, 3D scenes, and live epoll/pipe simulations.',
+    'Explore all four phases of eXpServer — TCP foundations, the epoll core, HTTP responses and config-driven routing, IP access lists, gzip, and load balancing — through interactive isometric diagrams, sequence views, 3D scenes, live tick simulations, and a live xps_config.json lab.',
 }
 
 export const viewport: Viewport = {

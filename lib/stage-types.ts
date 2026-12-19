@@ -143,7 +143,7 @@ export interface StageMeta {
   bigIdea: string
   port: string
   docUrl: string
-  badge?: 'LIVE CONTROLS' | 'CONFIG LAB' | 'PREVIEW'
+  badge?: 'LIVE CONTROLS' | 'CONFIG LAB'
   concepts: string[]
   learnItems: string[]
   keyFiles: string[]
