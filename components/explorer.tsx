@@ -18,6 +18,7 @@ import {
   Layers3,
   Link2,
   Moon,
+  Network,
   Pause,
   Play,
   RotateCcw,
@@ -48,6 +49,7 @@ import { StepRail } from './step-rail'
 import { Sparkline } from './sparkline'
 import { LivePanel } from './live-panel'
 import { ConfigLab } from './config-lab'
+import { ArchitectureMap } from './architecture-map'
 
 const Scene3D = dynamic(() => import('./scene-3d').then((m) => m.Scene3D), {
   ssr: false,
@@ -126,6 +128,7 @@ export function Explorer() {
   const [filter, setFilter] = useState('')
   const [mobilePanel, setMobilePanel] = useState<'stages' | 'details' | null>(null)
   const [showShortcuts, setShowShortcuts] = useState(false)
+  const [showArchitecture, setShowArchitecture] = useState(false)
   const [copiedLink, setCopiedLink] = useState(false)
   const [reducedMotion, setReducedMotion] = useState(false)
   const [visitedByStage, setVisitedByStage] = useState<Record<number, number[]>>({})
@@ -309,6 +312,8 @@ export function Explorer() {
     if (eventTableWrapRef.current) eventTableWrapRef.current.scrollTop = 0
   }, [useLive, newestLiveLogId])
 
+  const closeArchitecture = useCallback(() => setShowArchitecture(false), [])
+
   const chooseStage = useCallback((id: number) => {
     setStageId(id)
     setEventIndex(0)
@@ -380,9 +385,11 @@ export function Explorer() {
       }
       if (e.key === 'Escape') {
         setShowShortcuts(false)
+        setShowArchitecture(false)
         setMobilePanel(null)
         return
       }
+      if (showArchitecture) return
       if (typing) return
 
       if (e.key === '/') {
@@ -414,7 +421,7 @@ export function Explorer() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [sim.events.length])
+  }, [sim.events.length, showArchitecture])
 
   const matchesFilter = useCallback(
     (item: StageMeta) =>
@@ -507,6 +514,17 @@ export function Explorer() {
             />
             <kbd>⌘K</kbd>
           </label>
+
+          <button
+            type="button"
+            className="arch-link"
+            onClick={() => setShowArchitecture(true)}
+            title="Open the eXpServer architecture map"
+            aria-label="Open the eXpServer architecture map"
+          >
+            <Network size={14} />
+            <span>Architecture</span>
+          </button>
 
           <button
             type="button"
@@ -1199,6 +1217,17 @@ export function Explorer() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* System Architecture Map Modal */}
+      {showArchitecture && (
+        <ArchitectureMap
+          onClose={closeArchitecture}
+          onSelectStage={(id) => {
+            chooseStage(id)
+            setShowArchitecture(false)
+          }}
+        />
       )}
 
       {/* Mobile Bottom Navigation */}
