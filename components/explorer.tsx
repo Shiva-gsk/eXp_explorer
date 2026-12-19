@@ -29,7 +29,14 @@ import {
   Waypoints,
   X,
 } from 'lucide-react'
-import { stages, phase1Stages, previewStages } from '@/lib/stages-data'
+import {
+  stages,
+  phase0Stages,
+  phase1Stages,
+  phase2Stages,
+  phase3Stages,
+} from '@/lib/stages-data'
+import { presetForStage } from '@/lib/config'
 import { getDefaultSettings, runSimulation } from '@/lib/simulations'
 import { isLiveStage, type LiveState } from '@/lib/live'
 import { useLiveSimulation } from '@/lib/use-live-simulation'
@@ -40,6 +47,7 @@ import { MetricStrip } from './metric-strip'
 import { StepRail } from './step-rail'
 import { Sparkline } from './sparkline'
 import { LivePanel } from './live-panel'
+import { ConfigLab } from './config-lab'
 
 const Scene3D = dynamic(() => import('./scene-3d').then((m) => m.Scene3D), {
   ssr: false,
@@ -75,6 +83,7 @@ function StageNavRow({
   visitedCount: number
   onClick: () => void
 }) {
+  const showPill = stage.configLab || (stage.controls?.length ?? 0) > 0
   return (
     <button
       type="button"
@@ -82,17 +91,13 @@ function StageNavRow({
       onClick={onClick}
       aria-current={active ? 'step' : undefined}
     >
-      <span className={`stage-number ${stage.phase === 3 ? 'preview' : ''}`}>
-        {stage.id}
-      </span>
+      <span className={`stage-number phase-${stage.phase}`}>{stage.id}</span>
       <span className="stage-label">
         <span className="stage-title-line">
           <strong>{stage.shortTitle}</strong>
-          {stage.controls?.length ? (
-            <span
-              className={`stage-mini-pill ${stage.phase === 3 ? 'preview' : 'live'}`}
-            >
-              {stage.phase === 3 ? 'LB' : 'LIVE'}
+          {showPill ? (
+            <span className={`stage-mini-pill ${stage.configLab ? 'lab' : 'live'}`}>
+              {stage.configLab ? 'LAB' : 'LIVE'}
             </span>
           ) : null}
         </span>
@@ -124,6 +129,7 @@ export function Explorer() {
   const [copiedLink, setCopiedLink] = useState(false)
   const [reducedMotion, setReducedMotion] = useState(false)
   const [visitedByStage, setVisitedByStage] = useState<Record<number, number[]>>({})
+  const [configByStage, setConfigByStage] = useState<Record<number, string>>({})
   const searchInputRef = useRef<HTMLInputElement>(null)
   const activeRowRef = useRef<HTMLTableRowElement>(null)
   const eventTableWrapRef = useRef<HTMLDivElement>(null)
@@ -133,9 +139,40 @@ export function Explorer() {
     [stageId],
   )
 
-  const stageSettings = useMemo(
+  // Config Lab text is stored per stage and falls back to that stage's preset.
+  const configText = useMemo(
+    () => (stage.configLab ? (configByStage[stage.id] ?? presetForStage(stage.id).text) : ''),
+    [stage, configByStage],
+  )
+
+  const updateConfigText = useCallback(
+    (next: string) => {
+      setConfigByStage((prev) => {
+        const updated = { ...prev, [stage.id]: next }
+        try {
+          window.localStorage.setItem('xps-explorer-configs', JSON.stringify(updated))
+        } catch {
+          // ignore quota / privacy-mode errors
+        }
+        return updated
+      })
+    },
+    [stage.id],
+  )
+
+  const baseStageSettings = useMemo(
     () => ({ ...getDefaultSettings(stage), ...(settingsByStage[stage.id] ?? {}) }),
     [stage, settingsByStage],
+  )
+
+  // Only static config-driven stages (16–19) feed configText into runSimulation.
+  // Stage 20 is live: keeping configText out of its settings avoids restarting the tick engine on every keystroke.
+  const stageSettings = useMemo(
+    () =>
+      stage.configLab && !isLiveStage(stage.id)
+        ? { ...baseStageSettings, configText }
+        : baseStageSettings,
+    [baseStageSettings, stage.configLab, stage.id, configText],
   )
 
   const sim = useMemo(() => runSimulation(stage, stageSettings), [stage, stageSettings])
@@ -181,6 +218,23 @@ export function Explorer() {
     try {
       const savedProgress = window.localStorage.getItem('xps-explorer-progress')
       if (savedProgress) setVisitedByStage(JSON.parse(savedProgress))
+    } catch {
+      // ignore corrupted storage
+    }
+
+    try {
+      const savedConfigs = window.localStorage.getItem('xps-explorer-configs')
+      if (savedConfigs) {
+        const parsedConfigs: unknown = JSON.parse(savedConfigs)
+        if (parsedConfigs && typeof parsedConfigs === 'object' && !Array.isArray(parsedConfigs)) {
+          const clean: Record<number, string> = {}
+          for (const [key, value] of Object.entries(parsedConfigs as Record<string, unknown>)) {
+            const id = Number(key)
+            if (Number.isFinite(id) && typeof value === 'string') clean[id] = value
+          }
+          setConfigByStage(clean)
+        }
+      }
     } catch {
       // ignore corrupted storage
     }
@@ -362,16 +416,23 @@ export function Explorer() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [sim.events.length])
 
-  const filteredPhase1 = phase1Stages.filter((item) =>
-    `${item.id} ${item.title} ${item.subtitle} ${item.concepts.join(' ')}`
-      .toLowerCase()
-      .includes(filter.toLowerCase()),
+  const matchesFilter = useCallback(
+    (item: StageMeta) =>
+      `${item.id} ${item.title} ${item.subtitle} ${item.concepts.join(' ')}`
+        .toLowerCase()
+        .includes(filter.toLowerCase()),
+    [filter],
   )
-  const filteredPreview = previewStages.filter((item) =>
-    `${item.id} ${item.title} ${item.subtitle} ${item.concepts.join(' ')}`
-      .toLowerCase()
-      .includes(filter.toLowerCase()),
+  const phaseGroups = useMemo(
+    () => [
+      { key: 'phase-0', label: 'PHASE 0 · TCP FOUNDATIONS', items: phase0Stages.filter(matchesFilter) },
+      { key: 'phase-1', label: 'PHASE 1 · CORE ARCHITECTURE', items: phase1Stages.filter(matchesFilter) },
+      { key: 'phase-2', label: 'PHASE 2 · HTTP & CONFIG', items: phase2Stages.filter(matchesFilter) },
+      { key: 'phase-3', label: 'PHASE 3 · SECURITY & SCALING', items: phase3Stages.filter(matchesFilter) },
+    ],
+    [matchesFilter],
   )
+  const hasFilteredStages = phaseGroups.some((group) => group.items.length > 0)
 
   const stageOrder = stages.map((s) => s.id)
   const nextStageId = stageOrder[(stageOrder.indexOf(stage.id) + 1) % stageOrder.length]
@@ -413,33 +474,24 @@ export function Explorer() {
 
         <div className="top-divider" />
 
-        {/* Phase 1 + Preview quick chips */}
+        {/* All-phase quick chips */}
         <div className="stage-progress" aria-label="Jump to stage">
           <span>
-            PHASE 1 <b>·</b> STAGES 6–13
+            PHASES 0–3 <b>·</b> {stages.length} STAGES
           </span>
           <div className="chip-row">
-            {phase1Stages.map((item) => (
+            {stages.map((item) => (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => chooseStage(item.id)}
-                className={`${item.id === stageId ? 'current' : ''} ${item.controls?.length ? 'has-live' : ''}`}
+                className={`${item.id === stageId ? 'current' : ''} ${item.configLab ? 'has-lab' : item.controls?.length ? 'has-live' : ''} phase-${item.phase}`}
                 title={`Stage ${item.id}: ${item.title}`}
                 aria-label={`Stage ${item.id}: ${item.title}`}
               >
                 {item.id}
               </button>
             ))}
-            <span className="chip-sep" aria-hidden="true" />
-            <button
-              type="button"
-              onClick={() => chooseStage(20)}
-              className={`chip-wide ${stageId === 20 ? 'current' : ''}`}
-              title="Phase 3 Preview — Stage 20: Load Balancing"
-            >
-              20 LB
-            </button>
           </div>
         </div>
 
@@ -510,39 +562,28 @@ export function Explorer() {
             <span className="count-chip">{exploredStagesCount} / {stages.length}</span>
           </div>
           <p className="sidebar-intro">
-            Step through eXpServer from a TCP listener to a load-balanced reverse proxy.
+            Step through eXpServer from a blocking TCP socket to a load-balanced, config-driven HTTP proxy.
           </p>
 
           <div className="stage-list" role="list" aria-label="Explorer stages">
-            <div className="stage-group-label">PHASE 1 · CORE ARCHITECTURE</div>
-            {filteredPhase1.map((item) => (
-              <StageNavRow
-                key={item.id}
-                stage={item}
-                active={item.id === stageId}
-                visitedCount={(visitedByStage[item.id] ?? []).length}
-                onClick={() => chooseStage(item.id)}
-              />
-            ))}
-
-            {filteredPreview.length > 0 && (
-              <>
-                <div className="stage-group-label preview">PHASE 3 · PREVIEW LAB</div>
-                {filteredPreview.map((item) => (
-                  <StageNavRow
-                    key={item.id}
-                    stage={item}
-                    active={item.id === stageId}
-                    visitedCount={(visitedByStage[item.id] ?? []).length}
-                    onClick={() => chooseStage(item.id)}
-                  />
-                ))}
-              </>
+            {phaseGroups.map((group) =>
+              group.items.length > 0 ? (
+                <div className="stage-group" key={group.key}>
+                  <div className={`stage-group-label ${group.key}`}>{group.label}</div>
+                  {group.items.map((item) => (
+                    <StageNavRow
+                      key={item.id}
+                      stage={item}
+                      active={item.id === stageId}
+                      visitedCount={(visitedByStage[item.id] ?? []).length}
+                      onClick={() => chooseStage(item.id)}
+                    />
+                  ))}
+                </div>
+              ) : null,
             )}
 
-            {filteredPhase1.length === 0 && filteredPreview.length === 0 && (
-              <p className="empty-search">No stages match “{filter}”.</p>
-            )}
+            {!hasFilteredStages && <p className="empty-search">No stages match “{filter}”.</p>}
           </div>
 
           <div className="sidebar-footer">
@@ -722,6 +763,16 @@ export function Explorer() {
               onSelectStep={goStep}
             />
           </section>
+
+          {/* Live config lab (Stages 16–20): edit xps_config.json and test requests */}
+          {stage.configLab && (
+            <ConfigLab
+              key={stage.id}
+              stageId={stage.id}
+              configText={configText}
+              onConfigTextChange={updateConfigText}
+            />
+          )}
 
           {/* Bottom Packet / Event Flow Panel */}
           <section className="event-panel panel">
@@ -1108,7 +1159,7 @@ export function Explorer() {
 
           <div className="details-bottom">
             <span className="mono">
-              STAGE {stage.id} · {stage.phase === 3 ? 'PREVIEW' : 'PHASE 1'}
+              STAGE {stage.id} · PHASE {stage.phase}
             </span>
             <button type="button" onClick={() => chooseStage(nextStage.id)}>
               Next: {nextStage.shortTitle} <ArrowRight size={13} />
