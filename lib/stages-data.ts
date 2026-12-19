@@ -1346,7 +1346,7 @@ xps_buffer_t *xps_http_res_serialize(xps_http_res_t *http_res) {
     shortTitle: 'Config',
     subtitle: 'xps_config.json builds every listener and route; longest-prefix lookup picks one.',
     description:
-      'Stage 16 adds the xps_config module. At startup Parson parses xps_config.json into servers, listeners, hostnames, and routes, and every unique listener is attached to a core. For each HTTP request xps_config_lookup() matches the client listener and Host header, then picks the route with the longest req_path prefix and executes file_serve, redirect, or reverse_proxy — including a round-robin upstream list.',
+      'Stage 16 adds the xps_config module. At startup Parson parses xps_config.json into servers, listeners, hostnames, and routes, and every unique listener is attached to a core. For each HTTP request xps_config_lookup() matches the client listener and Host header, then picks the route with the longest req_path prefix and executes file_serve, redirect, or reverse_proxy — including a round-robin upstream list. The Config Lab below lets you edit xps_config.json live and send test requests through every route type.',
     bigIdea:
       'The server stops being hard-coded: xps_config.json declares every port and route, and one longest-prefix lookup drives them all.',
     port: '8001–8003',
@@ -1479,7 +1479,7 @@ switch (lookup->type) {
     shortTitle: 'Directory Browse',
     subtitle: 'No index file in a directory → xps_directory_browsing() generates an HTML listing.',
     description:
-      'Stage 17 adds the xps_directory module. When xps_config_lookup() lands on a directory and none of the route index files exist, it sets lookup->dir_path = resource_path instead of failing. session_process_request() then calls xps_directory_browsing(dir_path, pathname), which walks the directory with opendir(), readdir(), and stat() and builds an HTML table (name, size in KB, last-modified time) that becomes a 200 OK text/html response. Requests that do find an index file, such as public/, still stream that file directly.',
+      'Stage 17 adds the xps_directory module. When xps_config_lookup() lands on a directory and none of the route index files exist, it sets lookup->dir_path = resource_path instead of failing. session_process_request() then calls xps_directory_browsing(dir_path, pathname), which walks the directory with opendir(), readdir(), and stat() and builds an HTML table (name, size in KB, last-modified time) that becomes a 200 OK text/html response. Requests that do find an index file, such as public/, still stream that file directly. Use the Config Lab below to request /docs/ or /empty/ and compare directory listings with index-file responses.',
     bigIdea: 'A missing index file no longer means 404 — the directory itself becomes a generated HTML page.',
     port: '8001',
     docUrl: 'https://expserver.github.io/roadmap/phase-2/stage-17.html',
@@ -1657,7 +1657,7 @@ if (lookup->dir_path != NULL) {
     shortTitle: 'IP Access',
     subtitle: 'ip_whitelist and ip_blacklist gate each route before any file or upstream is touched.',
     description:
-      'Stage 18 adds ip_whitelist and ip_blacklist vectors to every route. parse_route() fills them from xps_config.json, and session_process_request() checks the client IP after xps_config_lookup() matches a route but before executing file_serve, redirect, or reverse_proxy. When both lists are present the whitelist wins: blacklisted addresses are removed from it, and only the remaining entries pass. A failed check short-circuits with 403 Forbidden and a short HTML error body — no file is opened and no upstream is contacted.',
+      'Stage 18 adds ip_whitelist and ip_blacklist vectors to every route. parse_route() fills them from xps_config.json, and session_process_request() checks the client IP after xps_config_lookup() matches a route but before executing file_serve, redirect, or reverse_proxy. When both lists are present the whitelist wins: blacklisted addresses are removed from it, and only the remaining entries pass. A failed check short-circuits with 403 Forbidden and a short HTML error body — no file is opened and no upstream is contacted. Use the Config Lab below to edit the IP lists or change the client IP and watch the 403 decision.',
     bigIdea:
       'Access control is a per-route gate that runs before any work: the blacklist subtracts from the whitelist, and a denied client gets 403 before the server touches disk or network.',
     port: '8001',
@@ -1875,7 +1875,7 @@ switch (lookup->type) {
     shortTitle: 'Gzip',
     subtitle: 'xps_gzip_t sits between xps_file and session->file_sink when all three gzip checks pass.',
     description:
-      'Stage 19 adds the xps_gzip module. A route can enable gzip, choose a zlib level from 1 to 9, and extend the built-in gzip MIME list with its own gzip_mime_types. For each file_serve request session_process_request() ANDs three conditions — gzip_enable is true, the client sent Accept-Encoding: gzip, and the file MIME type is eligible — before it creates xps_gzip_t with xps_gzip_create(level). When created, the gzip object is spliced into the pipe chain: file->source → gzip->sink and gzip->source → session->file_sink. deflateInit2() uses 16 + MAX_WBITS for the gzip wrapper, deflate() streams chunks with Z_NO_FLUSH until Z_FINISH, and the response gains Content-Encoding: gzip while Content-Length is omitted. Any failing condition bypasses the gzip stage and streams the file raw.',
+      'Stage 19 adds the xps_gzip module. A route can enable gzip, choose a zlib level from 1 to 9, and extend the built-in gzip MIME list with its own gzip_mime_types. For each file_serve request session_process_request() ANDs three conditions — gzip_enable is true, the client sent Accept-Encoding: gzip, and the file MIME type is eligible — before it creates xps_gzip_t with xps_gzip_create(level). When created, the gzip object is spliced into the pipe chain: file->source → gzip->sink and gzip->source → session->file_sink. deflateInit2() uses 16 + MAX_WBITS for the gzip wrapper, deflate() streams chunks with Z_NO_FLUSH until Z_FINISH, and the response gains Content-Encoding: gzip while Content-Length is omitted. Any failing condition bypasses the gzip stage and streams the file raw. Use the Config Lab below to toggle gzip, Accept-Encoding, MIME type, and compression level against /large.txt.',
     bigIdea:
       'Compression is an optional stage in the pipe chain, not a special case in the file code: three conditions decide whether xps_gzip_t exists, and when it does deflate() shrinks the stream while headers change shape.',
     port: '8001',
@@ -2132,7 +2132,7 @@ if (compress) {
     shortTitle: 'Load Balancing',
     subtitle: 'Distribute reverse-proxy requests with round_robin or ip_hash.',
     description:
-      'Stage 20 spreads reverse-proxy traffic across three upstream servers (localhost:3000–3002) with load balancing in xps_config_lookup(). /api uses round_robin so each request advances _round_robin_counter % 3; /sticky uses ip_hash so each client IP stays pinned to one backend; everything else redirects 302 to https://expserver.github.io. Compare the two strategies, take Server C down to see 502 Bad Gateway, and edit the same routes live in the Config Lab below.',
+      'Stage 20 spreads reverse-proxy traffic across three upstream servers (localhost:3000–3002) with load balancing in xps_config_lookup(). /api uses round_robin so each request advances _round_robin_counter % 3; /sticky uses ip_hash so each client IP stays pinned to one backend; everything else redirects 302 to https://expserver.github.io. Compare the two strategies, take Server C down to see 502 Bad Gateway, and test the same routes yourself in the Config Lab below.',
     bigIdea: 'One front door for many upstreams — round_robin balances evenly, ip_hash keeps clients sticky.',
     port: '8002 → 3000–3002',
     docUrl: 'https://expserver.github.io/roadmap/phase-3/stage-20.html',
