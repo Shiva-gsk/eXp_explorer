@@ -1,0 +1,556 @@
+import { type SimulationOutput, type StageMeta } from './stage-types'
+
+export function getDefaultSettings(stage: StageMeta): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const c of stage.controls ?? []) {
+    out[c.id] = c.defaultValue
+  }
+  return out
+}
+
+export function runSimulation(stage: StageMeta, settings: Record<string, string>): SimulationOutput {
+  const s = { ...getDefaultSettings(stage), ...settings }
+
+  switch (stage.id) {
+    case 6:
+      return simStage6()
+    case 7:
+      return simStage7()
+    case 8:
+      return simStage8(s)
+    case 9:
+      return simStage9(s)
+    case 10:
+      return simStage10(s)
+    case 11:
+      return simStage11()
+    case 12:
+      return simStage12(s)
+    case 13:
+      return simStage13(s)
+    case 20:
+      return simStage20(s)
+    default:
+      return simStage6()
+  }
+}
+
+function simStage6(): SimulationOutput {
+  return {
+    impactTitle: 'Modular multi-port TCP server',
+    impactSummary:
+      'Three independent xps_listener instances watch ports 8001–8003 inside a single epoll loop. Lookup is still O(n) over global lists — Stage 7 fixes that.',
+    impactTone: 'blue',
+    metrics: [
+      { id: 'listeners', label: 'LISTENERS', value: '3', unit: 'ports', tone: 'blue', provenance: 'model', provenanceNote: 'Ports 8001, 8002, and 8003 defined in Stage 6 main.c.' },
+      { id: 'lookup', label: 'FD LOOKUP', value: 'O(n)', sub: 'vector scan', tone: 'amber', provenance: 'model', provenanceNote: 'Stage 6 searches global listeners and connections arrays on every event.' },
+      { id: 'payload', label: 'ROUND TRIP', value: '5', unit: 'bytes', sub: '"hello" → "olleh"', tone: 'green', provenance: 'simulated', provenanceNote: 'Illustrative netcat echo trace.' },
+      { id: 'mode', label: 'SOCKET I/O', value: 'Blocking', tone: 'neutral', provenance: 'model', provenanceNote: 'Sockets are still blocking in Stage 6.' },
+    ],
+    events: [
+      { index: 0, time: '0.000s', source: 'client:53142', destination: 'listener :8001', kind: 'CONNECT', detail: 'TCP handshake opens to port 8001', size: '66 B', tone: 'blue', activeNodes: ['client', 'l8001'], activeEdges: ['c-l1'], seqFrom: 'client', seqTo: 'l8001', seqLabel: 'SYN → :8001' },
+      { index: 1, time: '0.004s', source: 'listener :8001', destination: 'main.c loop', kind: 'EPOLLIN', detail: 'epoll_wait() returns ready listener FD', size: '—', tone: 'blue', activeNodes: ['l8001', 'epoll'], activeEdges: ['l1-ep'], seqFrom: 'l8001', seqTo: 'epoll', seqLabel: 'EPOLLIN (fd=4)' },
+      { index: 2, time: '0.007s', source: 'main.c loop', destination: 'xps_connection', kind: 'ACCEPT', detail: 'Vector scan matches :8001 → accept() creates conn FD 7', size: '—', tone: 'green', activeNodes: ['epoll', 'conn'], activeEdges: ['ep-conn'], seqFrom: 'epoll', seqTo: 'conn', seqLabel: 'accept() → fd=7' },
+      { index: 3, time: '0.014s', source: 'client:53142', destination: 'xps_connection', kind: 'RECV', detail: 'Server calls recv() → reads "hello"', size: '5 B', tone: 'amber', activeNodes: ['client', 'conn'], activeEdges: ['conn-c'], seqFrom: 'client', seqTo: 'conn', seqLabel: 'recv("hello")' },
+      { index: 4, time: '0.019s', source: 'xps_connection', destination: 'client:53142', kind: 'SEND', detail: 'String reversed in place → send("olleh")', size: '5 B', tone: 'violet', activeNodes: ['conn', 'client'], activeEdges: ['conn-c'], seqFrom: 'conn', seqTo: 'client', seqLabel: 'send("olleh")' },
+    ],
+    steps: [
+      { id: 's6-1', shortLabel: 'Connect', badge: 'TCP', badgeTone: 'blue', title: 'Client connects to port 8001', body: 'Three xps_listener instances sit bound to 8001, 8002, and 8003. A netcat client opens a TCP connection to :8001 while :8002 and :8003 wait in parallel.', eventIndex: 0 },
+      { id: 's6-2', shortLabel: 'Notify', badge: 'EPOLL', badgeTone: 'blue', title: 'epoll wakes main.c', body: 'The kernel flags listener FD 4 as readable (EPOLLIN). Because Stage 6 only stores raw FDs, main.c must scan global vectors to identify which listener fired.', eventIndex: 1 },
+      { id: 's6-3', shortLabel: 'Accept', badge: 'CREATE', badgeTone: 'green', title: 'accept() spawns xps_connection', body: 'xps_listener_connection_handler() calls accept() and wraps the new socket in an xps_connection_t struct, attaching it back to epoll.', callout: 'Tip: Listener keeps running on :8001 so other clients can connect concurrently.', eventIndex: 2 },
+      { id: 's6-4', shortLabel: 'Recv', badge: 'DATA', badgeTone: 'amber', title: 'Read incoming bytes', body: 'When the client sends "hello", xps_connection_read_handler() calls recv() and copies the payload into a user-space buffer.', eventIndex: 3 },
+      { id: 's6-5', shortLabel: 'Reply', badge: 'ECHO', badgeTone: 'violet', title: 'Reverse & send back', body: 'The buffer is reversed to "olleh" and written back over the same connection socket with send().', eventIndex: 4 },
+    ],
+    nodeStates: {
+      client: { status: 'active' },
+      l8001: { status: 'healthy', badge: 'listening' },
+      l8002: { status: 'idle', badge: 'idle' },
+      l8003: { status: 'idle', badge: 'idle' },
+      epoll: { status: 'busy', badge: 'O(n) scan' },
+      conn: { status: 'healthy', badge: 'fd=7' },
+    },
+    edgeStates: {
+      'c-l1': { status: 'flowing', tone: 'blue' },
+      'l1-ep': { status: 'flowing', tone: 'blue' },
+      'l2-ep': { status: 'idle' },
+      'l3-ep': { status: 'idle' },
+      'ep-conn': { status: 'flowing', tone: 'green' },
+      'conn-c': { status: 'flowing', tone: 'amber' },
+    },
+  }
+}
+
+function simStage7(): SimulationOutput {
+  return {
+    impactTitle: 'O(1) callback dispatch via e.data.ptr',
+    impactSummary:
+      'xps_core_t owns the event loop, listeners, and connections in one hub. Every epoll_event carries a loop_event_t pointer so dispatch jumps straight to read_cb(ptr) with zero scanning.',
+    impactTone: 'green',
+    metrics: [
+      { id: 'lookup', label: 'FD DISPATCH', value: 'O(1)', sub: 'e.data.ptr', tone: 'green', provenance: 'model', provenanceNote: 'Direct pointer cast replaces the Stage 6 linear vector search.' },
+      { id: 'ownership', label: 'CORE HUB', value: '1 : 1', sub: 'core ↔ loop', tone: 'blue', provenance: 'model', provenanceNote: 'Every xps_core_t owns exactly one xps_loop_t.' },
+      { id: 'globals', label: 'GLOBAL VARS', value: '0', sub: 'moved to core', tone: 'green', provenance: 'model', provenanceNote: 'Listeners and connections live inside xps_core_t.' },
+      { id: 'trap', label: 'SEND MODE', value: 'Blocking', sub: 'stalls in Exp #1', tone: 'amber', provenance: 'model', provenanceNote: 'Stage 7 Experiment #1 shows blocking send() freezes the loop.' },
+    ],
+    events: [
+      { index: 0, time: '0.000s', source: 'xps_core_t', destination: 'xps_loop_t', kind: 'ATTACH', detail: 'Core creates loop and attaches listener with loop_event_t', size: '24 B', tone: 'amber', activeNodes: ['core', 'loop', 'listener'], activeEdges: ['core-loop', 'l-loop'], seqFrom: 'core', seqTo: 'loop', seqLabel: 'xps_loop_attach()' },
+      { index: 1, time: '0.005s', source: 'client A', destination: 'listener :8001', kind: 'CONNECT', detail: 'Incoming TCP connection hits listener socket', size: '66 B', tone: 'blue', activeNodes: ['client', 'listener'], activeEdges: ['c-l'], seqFrom: 'client', seqTo: 'listener', seqLabel: 'connect :8001' },
+      { index: 2, time: '0.008s', source: 'xps_loop_t', destination: 'loop_event_t', kind: 'CAST', detail: 'epoll_wait() yields e.data.ptr → cast to loop_event_t*', size: '8 B', tone: 'green', activeNodes: ['loop', 'event'], activeEdges: ['loop-ev'], seqFrom: 'loop', seqTo: 'event', seqLabel: 'data.ptr → read_cb' },
+      { index: 3, time: '0.011s', source: 'loop_event_t', destination: 'xps_connection', kind: 'CALLBACK', detail: 'Invokes connection_read_handler(event->ptr) directly', size: '—', tone: 'violet', activeNodes: ['event', 'conn'], activeEdges: ['ev-conn'], seqFrom: 'event', seqTo: 'conn', seqLabel: 'read_cb(ptr)' },
+    ],
+    steps: [
+      { id: 's7-1', shortLabel: 'Core owns', badge: 'ARCH', badgeTone: 'amber', title: 'One core owns every module', body: 'xps_core_t eliminates global variables by holding the loop, listeners list, and connections list. Destroying core gracefully tears down the entire server.', eventIndex: 0 },
+      { id: 's7-2', shortLabel: 'Connect', badge: 'TCP', badgeTone: 'blue', title: 'Client hits listener :8001', body: 'Listener registers a loop_event_t containing its FD, callback pointer, and instance pointer during xps_listener_create().', eventIndex: 1 },
+      { id: 's7-3', shortLabel: 'O(1) Cast', badge: 'FAST', badgeTone: 'green', title: 'Direct pointer cast replaces search', body: 'When epoll_wait() returns, xps_loop_run() reads event = e.data.ptr directly. No matter how many thousands of clients connect, dispatch stays constant time.', eventIndex: 2 },
+      { id: 's7-4', shortLabel: 'Callback', badge: 'DISPATCH', badgeTone: 'violet', title: 'Handler fires immediately', body: 'event->read_cb(event->ptr) runs connection_read_handler(). Next problem: if send() blocks on a huge file, this single thread freezes completely.', callout: 'Open Stage 8 next to watch blocking send() stall Client B!', eventIndex: 3 },
+    ],
+    nodeStates: {
+      client: { status: 'active' },
+      listener: { status: 'healthy', badge: 'attached' },
+      core: { status: 'active', badge: 'owner' },
+      loop: { status: 'healthy', badge: 'O(1)' },
+      event: { status: 'healthy', badge: 'data.ptr' },
+      conn: { status: 'healthy', badge: 'callback' },
+    },
+    edgeStates: {
+      'c-l': { status: 'flowing', tone: 'blue' },
+      'l-loop': { status: 'flowing', tone: 'blue' },
+      'core-loop': { status: 'flowing', tone: 'amber' },
+      'core-conn': { status: 'idle' },
+      'loop-ev': { status: 'flowing', tone: 'green' },
+      'ev-conn': { status: 'flowing', tone: 'violet' },
+    },
+  }
+}
+
+function simStage8(s: Record<string, string>): SimulationOutput {
+  const blocking = s.mode === 'blocking'
+  const neverReads = s.reads === 'never reads'
+  const capped = s.cap === 'capped'
+
+  const frozen = blocking && neverReads
+  const memLeak = !blocking && neverReads && !capped
+  const bandAid = !blocking && neverReads && capped
+
+  const cpu = frozen ? 2 : memLeak ? 96 : bandAid ? 91 : 45
+  const memMB = frozen ? 4 : memLeak ? 840 : bandAid ? 1.0 : 0.2
+  const memSeries = frozen
+    ? [4, 4, 4, 4, 4, 4, 4, 4]
+    : memLeak
+      ? [2, 34, 98, 190, 320, 490, 665, 840]
+      : bandAid
+        ? [0.2, 0.5, 0.8, 1.0, 1.0, 1.0, 1.0, 1.0]
+        : [0.2, 0.3, 0.2, 0.3, 0.2, 0.2, 0.2, 0.2]
+  const cpuSeries = frozen
+    ? [18, 12, 0, 0, 0, 0, 0, 2]
+    : memLeak
+      ? [32, 65, 88, 94, 96, 95, 97, 96]
+      : bandAid
+        ? [30, 60, 82, 89, 91, 90, 92, 91]
+        : [22, 48, 40, 44, 46, 45, 43, 45]
+
+  const fillRatio = frozen ? 1 : memLeak ? 1 : bandAid ? 1 : 0.14
+
+  return {
+    impactTitle: frozen
+      ? 'Loop frozen! Client B is starved'
+      : memLeak
+        ? 'Unbounded write_buff_list climbs toward OOM'
+        : bandAid
+          ? 'Band-aid cap holds RAM flat at 1 MB'
+          : 'Smooth non-blocking delivery',
+    impactSummary: frozen
+      ? 'Client A stopped calling recv(), so SO_SNDBUF filled up. A blocking send() halts the single thread — Client B cannot even connect.'
+      : memLeak
+        ? 'O_NONBLOCK returns EAGAIN instead of freezing, so Client B works! But reversed replies keep piling into write_buff_list without any limit.'
+        : bandAid
+          ? 'Stopping reads when write_buff_list hits 1 MB flattens memory growth — though CPU still spins on level-triggered EPOLLOUT until Stage 9.'
+          : 'Both clients read replies promptly. The kernel send buffer drains cleanly and queued memory stays tiny.',
+    impactTone: frozen ? 'red' : memLeak ? 'amber' : bandAid ? 'blue' : 'green',
+    cpuSeries,
+    memSeries,
+    bufferFill: { used: memMB, limit: capped ? 1 : 1024, unit: 'MB', blocked: frozen || bandAid },
+    metrics: [
+      { id: 'cpu', label: 'CPU USAGE', value: `${cpu}%`, sub: frozen ? 'blocked in kernel' : 'single core', tone: cpu > 85 ? 'red' : cpu > 40 ? 'amber' : 'green', provenance: 'simulated', provenanceNote: 'Illustrative tick model mirroring eXpServer Stage 8 htop experiments.', barPercent: cpu },
+      { id: 'mem', label: 'WRITE QUEUE', value: memLeak ? '840' : bandAid ? '1.0' : memMB.toFixed(1), unit: 'MB', sub: memLeak ? 'climbing fast!' : capped ? 'capped at 1 MB' : 'steady', tone: memLeak ? 'red' : bandAid ? 'amber' : 'green', provenance: 'simulated', provenanceNote: 'Modeled user-space write_buff_list growth while Client A never calls recv().', barPercent: memLeak ? 92 : bandAid ? 100 : 12 },
+      { id: 'clientB', label: 'CLIENT B', value: frozen ? 'STALLED' : 'SERVED', sub: frozen ? 'timeout' : '2 ms latency', tone: frozen ? 'red' : 'green', provenance: 'model', provenanceNote: 'Single-threaded blocking send() prevents accept/recv on other sockets.' },
+      { id: 'errno', label: 'SEND() RESULT', value: frozen ? 'BLOCKS' : neverReads ? 'EAGAIN' : 'OK', tone: frozen ? 'red' : neverReads ? 'amber' : 'green', provenance: 'model', provenanceNote: 'Expected POSIX socket behavior for blocking vs O_NONBLOCK.' },
+    ],
+    events: [
+      { index: 0, time: '0.000s', source: 'client A', destination: 'event loop', kind: 'UPLOAD', detail: neverReads ? 'Client A sends huge stream without reading replies' : 'Client A sends data and reads responses', size: '64 KB', tone: 'blue', activeNodes: ['clientA', 'loop'], activeEdges: ['a-loop'], seqFrom: 'clientA', seqTo: 'loop', seqLabel: 'send() 64 KB' },
+      { index: 1, time: '0.012s', source: 'event loop', destination: 'kernel buf', kind: neverReads ? (blocking ? 'BLOCKED' : 'EAGAIN') : 'FLUSH', detail: frozen ? 'SO_SNDBUF full — send() blocks entire thread!' : neverReads ? 'SO_SNDBUF full — non-blocking send() returns EAGAIN' : 'Kernel accepts bytes cleanly', size: '—', tone: frozen ? 'red' : neverReads ? 'amber' : 'green', activeNodes: ['loop', 'kbuf'], activeEdges: ['q-kbuf'], seqFrom: 'loop', seqTo: 'kbuf', seqLabel: frozen ? 'send() HANGS' : neverReads ? 'EAGAIN' : 'send() OK' },
+      { index: 2, time: '0.025s', source: 'write_buff_list', destination: 'RAM', kind: memLeak ? 'GROW' : bandAid ? 'CAP HIT' : 'DRAIN', detail: frozen ? 'Loop never reaches next epoll_wait()' : memLeak ? 'Unbounded queue climbs to 840 MB!' : bandAid ? 'Queue hits 1 MB cap; reads paused (RAM flat)' : 'Queue drains back to 0.2 MB', size: memLeak ? '+120 MB' : bandAid ? '1.0 MB' : '0 KB', tone: memLeak ? 'red' : bandAid ? 'amber' : 'green', activeNodes: ['queue'], activeEdges: ['loop-q'], seqFrom: 'loop', seqTo: 'queue', seqLabel: memLeak ? 'append (840 MB!)' : bandAid ? 'CAP → stop read' : 'clear()' },
+      { index: 3, time: '0.038s', source: 'client B', destination: 'event loop', kind: frozen ? 'STARVED' : 'SERVED', detail: frozen ? 'Client B waits indefinitely behind blocked send()' : 'Non-blocking loop answers Client B immediately', size: frozen ? '0 B' : '18 B', tone: frozen ? 'red' : 'green', activeNodes: ['clientB', 'loop'], activeEdges: ['b-loop'], seqFrom: 'clientB', seqTo: 'loop', seqLabel: frozen ? 'waiting...' : '200 OK / echo' },
+    ],
+    steps: [
+      { id: 's8-1', shortLabel: 'Flood', badge: 'TRAFFIC', badgeTone: 'blue', title: 'Client A stops reading replies', body: neverReads ? 'Like sender.c in Stage 7–8, Client A keeps uploading without calling recv(). Its TCP receive window shrinks to zero.' : 'Client A reads every reply promptly, so backpressure never builds up.', eventIndex: 0 },
+      { id: 's8-2', shortLabel: 'Kernel full', badge: frozen ? 'BUG' : neverReads ? 'EAGAIN' : 'OK', badgeTone: frozen ? 'red' : neverReads ? 'amber' : 'green', title: frozen ? 'Blocking send() freezes everything' : neverReads ? 'O_NONBLOCK returns EAGAIN immediately' : 'Kernel buffer flushes normally', body: frozen ? 'When SO_SNDBUF fills up, blocking send() puts the entire eXpServer process to sleep.' : neverReads ? 'With O_NONBLOCK enabled, send() refuses to wait and returns -1 with errno = EAGAIN.' : 'Kernel copies reply bytes to the wire immediately with no queuing.', eventIndex: 1 },
+      { id: 's8-3', shortLabel: 'Queue', badge: memLeak ? 'OOM RISK' : bandAid ? 'CAPPED' : 'FLAT', badgeTone: memLeak ? 'red' : bandAid ? 'amber' : 'green', title: memLeak ? 'Memory climbs without bound' : bandAid ? 'Manual cap stops growth at 1 MB' : 'write_buff_list stays empty', body: memLeak ? 'Without a limit on write_buff_list, every incoming chunk appends more reversed bytes to RAM until the OS kills the process.' : bandAid ? 'Checking write_buff_list->len keeps memory flat — a temporary band-aid until Stage 10 introduces xps_pipe.' : 'Bytes leave the server as fast as they arrive.', eventIndex: 2 },
+      { id: 's8-4', shortLabel: 'Client B', badge: frozen ? 'STALLED' : 'ALIVE', badgeTone: frozen ? 'red' : 'green', title: frozen ? 'Other clients are collateral damage' : 'Client B stays fast and responsive', body: frozen ? 'Because eXpServer is single-threaded, one slow client blocks every other user on the server.' : 'Flip Socket mode to "Blocking" above to watch Client B freeze instantly!', callout: 'Next: even when non-blocking works, idle EPOLLOUT still burns ~96% CPU. Fix it in Stage 9!', eventIndex: 3 },
+    ],
+    nodeStates: {
+      clientA: { status: neverReads ? 'busy' : 'active', badge: neverReads ? 'no recv()' : 'reading' },
+      clientB: { status: frozen ? 'error' : 'healthy', badge: frozen ? 'STARVED' : '2 ms OK' },
+      loop: { status: frozen ? 'error' : 'active', badge: frozen ? 'BLOCKED' : 'non-block' },
+      queue: { status: memLeak ? 'error' : bandAid ? 'blocked' : 'healthy', badge: memLeak ? 'NO CAP!' : bandAid ? 'CAP 1 MB' : 'clean', fillRatio, fillLabel: memLeak ? '840 MB ↑' : bandAid ? '1.0 / 1.0 MB' : '0.2 MB' },
+      kbuf: { status: neverReads ? 'blocked' : 'healthy', badge: neverReads ? 'FULL' : 'flowing', fillRatio: neverReads ? 1 : 0.25 },
+    },
+    edgeStates: {
+      'a-loop': { status: neverReads ? 'flooding' : 'flowing', tone: 'blue' },
+      'b-loop': { status: frozen ? 'error' : 'flowing', tone: frozen ? 'red' : 'green' },
+      'loop-q': { status: frozen ? 'stalled' : memLeak ? 'flooding' : bandAid ? 'blocked' : 'flowing', tone: memLeak ? 'red' : 'amber' },
+      'q-kbuf': { status: frozen ? 'error' : neverReads ? 'stalled' : 'flowing', tone: frozen ? 'red' : neverReads ? 'amber' : 'green' },
+      'kbuf-a': { status: neverReads ? 'blocked' : 'flowing', tone: 'blue' },
+    },
+  }
+}
+
+function simStage9(s: Record<string, string>): SimulationOutput {
+  const edge = s.trigger.startsWith('edge')
+  const drainOn = s.drain === 'on'
+
+  const spinBug = !edge
+  const missedClients = edge && !drainOn
+  const accepted = missedClients ? 1 : 5
+  const missed = 5 - accepted
+  const cpu = spinBug ? 98 : 1
+  const timeout = spinBug ? '0 ms' : '-1 (sleep)'
+  const firesPerSec = spinBug ? '142,000/s' : '1 (once)'
+
+  return {
+    impactTitle: spinBug
+      ? 'Level-triggered EPOLLOUT pins CPU at ~98%'
+      : missedClients
+        ? `Edge mode without drain loop drops ${missed}/5 clients!`
+        : 'EPOLLET + drain loop: ~1% CPU and 5/5 accepted',
+    impactSummary: spinBug
+      ? 'An idle TCP socket always has an empty send buffer, so level-triggered epoll keeps firing EPOLLOUT nonstop — burning a full CPU core doing nothing.'
+      : missedClients
+        ? 'EPOLLET notifies only ONCE when 5 clients arrive together. Calling accept() only once strands the other 4 clients in the kernel accept queue forever.'
+        : 'epoll_wait(-1) sleeps peacefully at ~1% CPU when idle, and the while(1) accept loop drains all 5 burst connections until EAGAIN.',
+    impactTone: spinBug ? 'red' : missedClients ? 'amber' : 'green',
+    cpuSeries: spinBug ? [94, 97, 98, 99, 98, 99, 98, 98] : [18, 6, 1, 1, 0, 1, 1, 1],
+    metrics: [
+      { id: 'cpu', label: 'IDLE CPU', value: `${cpu}%`, sub: spinBug ? 'busy loop!' : 'sleeping', tone: spinBug ? 'red' : 'green', provenance: 'simulated', provenanceNote: 'Matches htop observation in eXpServer Stage 8 Exp #1 vs Stage 9 Exp #1.', barPercent: cpu },
+      { id: 'timeout', label: 'EPOLL_WAIT', value: timeout, sub: spinBug ? 'never blocks' : 'blocks until I/O', tone: spinBug ? 'amber' : 'green', provenance: 'model', provenanceNote: 'handle_connections() passes 0 if ready flags exist, else -1.' },
+      { id: 'fires', label: 'EPOLLOUT FIRES', value: firesPerSec, tone: spinBug ? 'red' : 'green', provenance: 'simulated', provenanceNote: 'Illustrative wake-up rate for a single idle socket.' },
+      { id: 'accept', label: 'BURST ACCEPTED', value: `${accepted} / 5`, sub: missed > 0 ? `${missed} stranded!` : 'all drained', tone: missed > 0 ? 'red' : 'green', provenance: 'model', provenanceNote: '5 simultaneous SYNs with EPOLLET and single accept() vs while(1) until EAGAIN.' },
+    ],
+    events: [
+      { index: 0, time: '0.000s', source: '5 clients', destination: 'epoll', kind: 'BURST', detail: '5 clients connect simultaneously to :8001', size: '5× SYN', tone: 'blue', activeNodes: ['burst', 'epoll'], activeEdges: ['b-ep'], seqFrom: 'burst', seqTo: 'epoll', seqLabel: '5× SYN arrive' },
+      { index: 1, time: '0.002s', source: 'epoll', destination: 'listener', kind: edge ? 'EPOLLET' : 'LEVEL', detail: edge ? 'Single edge notification dispatched for listener FD' : 'Level mode reports FD readable continuously', size: '1 evt', tone: edge ? 'green' : 'amber', activeNodes: ['epoll', 'listener'], activeEdges: ['b-ls'], seqFrom: 'epoll', seqTo: 'listener', seqLabel: edge ? '1× edge event' : 'repeated EPOLLIN' },
+      { index: 2, time: '0.005s', source: 'listener', destination: 'handle_connections', kind: missed > 0 ? 'MISSED 4' : 'DRAINED', detail: drainOn ? 'while(1) accept() drains all 5 FDs until EAGAIN' : 'Single accept() pops 1 client — 4 stuck in queue!', size: `${accepted} FDs`, tone: missed > 0 ? 'red' : 'green', activeNodes: ['listener', 'flags'], activeEdges: ['ls-fl'], seqFrom: 'listener', seqTo: 'flags', seqLabel: drainOn ? '5× accept() + EAGAIN' : '1× accept() ONLY' },
+      { index: 3, time: '0.015s', source: 'handle_connections', destination: 'CPU core', kind: spinBug ? 'SPIN 98%' : 'SLEEP', detail: spinBug ? 'Idle socket keeps firing EPOLLOUT → 98% CPU spin' : 'No flags ready → epoll_wait(-1) sleeps at ~1% CPU', size: spinBug ? '142k/s' : '0/s', tone: spinBug ? 'red' : 'green', activeNodes: ['flags', 'cpu'], activeEdges: ['ep-fl', 'fl-cpu'], seqFrom: 'flags', seqTo: 'cpu', seqLabel: spinBug ? 'EPOLLOUT loop!' : 'epoll_wait(timeout=-1)' },
+    ],
+    steps: [
+      { id: 's9-1', shortLabel: 'Burst', badge: 'SYN', badgeTone: 'blue', title: '5 clients arrive at once', body: 'When multiple clients hit port 8001 in the same millisecond, they queue up inside the kernel accept backlog.', eventIndex: 0 },
+      { id: 's9-2', shortLabel: 'Trigger', badge: edge ? 'EPOLLET' : 'LEVEL', badgeTone: edge ? 'green' : 'amber', title: edge ? 'Edge fires once per transition' : 'Level keeps shouting "ready!"', body: edge ? 'EPOLLET notifies eXpServer only when the FD transitions from empty to readable — silence afterwards.' : 'Level-triggered epoll repeats the alert on every single loop iteration as long as the buffer is ready.', eventIndex: 1 },
+      { id: 's9-3', shortLabel: 'Drain', badge: missed > 0 ? 'DROPPED' : 'EAGAIN', badgeTone: missed > 0 ? 'red' : 'green', title: missed > 0 ? '4 clients vanish in the backlog!' : 'Drain loop accepts every client', body: missed > 0 ? 'With drain loop OFF under EPOLLET, the remaining 4 clients never trigger a second edge event. They hang forever!' : 'Calling accept() inside while(1) until errno == EAGAIN empties the backlog completely.', callout: 'Try toggling "Accept drain loop" OFF while in Edge mode to see the bug firsthand.', eventIndex: 2 },
+      { id: 's9-4', shortLabel: 'CPU', badge: spinBug ? '98% CPU' : '1% CPU', badgeTone: spinBug ? 'red' : 'green', title: spinBug ? 'Idle connection pins a CPU core' : 'epoll_wait(-1) drops CPU to ~1%', body: spinBug ? 'Even with zero traffic, an empty send buffer is "writable", causing EPOLLOUT to spin 142,000 times a second.' : 'When read_ready & write_ready are false, handle_connections() returns false and epoll_wait() sleeps cleanly.', eventIndex: 3 },
+    ],
+    nodeStates: {
+      burst: { status: missed > 0 ? 'error' : 'active', badge: missed > 0 ? `${missed} stuck` : '5/5 ok' },
+      epoll: { status: spinBug ? 'error' : 'healthy', badge: edge ? 'EPOLLET' : 'LEVEL' },
+      listener: { status: missed > 0 ? 'error' : 'healthy', badge: drainOn ? 'while(1)' : '1× only' },
+      flags: { status: spinBug ? 'busy' : 'healthy', badge: spinBug ? 't = 0' : 't = -1' },
+      cpu: { status: spinBug ? 'error' : 'healthy', badge: `${cpu}% CPU`, fillRatio: cpu / 100, fillLabel: `${cpu}%` },
+    },
+    edgeStates: {
+      'b-ep': { status: 'flowing', tone: 'blue' },
+      'b-ls': { status: missed > 0 ? 'error' : 'flowing', tone: missed > 0 ? 'red' : 'green' },
+      'ep-fl': { status: spinBug ? 'flooding' : 'flowing', tone: spinBug ? 'red' : 'green' },
+      'ls-fl': { status: missed > 0 ? 'stalled' : 'flowing', tone: missed > 0 ? 'red' : 'green' },
+      'fl-cpu': { status: spinBug ? 'flooding' : 'idle', tone: spinBug ? 'red' : 'green' },
+    },
+  }
+}
+
+function simStage10(s: Record<string, string>): SimulationOutput {
+  const threshMap: Record<string, number> = { '100 KB': 0.1, '1 MB': 1, '10 MB': 10 }
+  const threshMB = threshMap[s.threshold] ?? 1
+  const fast = s.speed === 'fast'
+  const slow = s.speed === 'slow'
+  const stopped = s.speed === 'stopped'
+
+  const pct = fast ? 18 : slow ? 84 : 100
+  const usedMB = Number(((threshMB * pct) / 100).toFixed(2))
+  const writable = pct < 100
+  const readable = pct > 0
+
+  return {
+    impactTitle: stopped
+      ? `Backpressure engaged — source paused at ${s.threshold}`
+      : slow
+        ? `Pipe filling (${pct}% of ${s.threshold}); sink lags behind`
+        : `Pipe healthy (${pct}% of ${s.threshold}); steady flow`,
+    impactSummary: stopped
+      ? `The sink stopped reading, so buff_list reached buff_thresh (${s.threshold}). xps_pipe_is_writable() returns false and pauses the source — RAM stays flat!`
+      : slow
+        ? `Incoming bytes arrive faster than the slow sink drains them. Once buffered bytes cross ${s.threshold}, backpressure automatically pauses reads.`
+        : 'The fast sink drains every chunk immediately. Memory stays minimal and handle_pipes() yields cleanly to epoll_wait(-1).',
+    impactTone: stopped ? 'red' : slow ? 'amber' : 'green',
+    bufferFill: { used: usedMB, limit: threshMB, unit: 'MB', blocked: !writable },
+    memSeries: fast
+      ? [0.1, 0.2, 0.18, 0.19, 0.17, 0.18, 0.18, 0.18]
+      : slow
+        ? [0.1, 0.28, 0.45, 0.58, 0.69, 0.77, 0.82, 0.84].map((x) => Number((x * threshMB).toFixed(2)))
+        : [0.2, 0.45, 0.75, 1, 1, 1, 1, 1].map((x) => Number((x * threshMB).toFixed(2))),
+    metrics: [
+      { id: 'fill', label: 'PIPE FILL', value: `${pct}%`, sub: `${usedMB} / ${threshMB} MB`, tone: stopped ? 'red' : slow ? 'amber' : 'green', provenance: 'simulated', provenanceNote: 'buff_list->len relative to selected buff_thresh.', barPercent: pct },
+      { id: 'writable', label: 'IS_WRITABLE', value: writable ? 'TRUE' : 'FALSE', sub: writable ? 'source active' : 'source paused', tone: writable ? 'green' : 'red', provenance: 'model', provenanceNote: 'xps_pipe_is_writable() checks buff_list->len < buff_thresh.' },
+      { id: 'readable', label: 'IS_READABLE', value: readable ? 'TRUE' : 'FALSE', sub: 'len > 0', tone: 'blue', provenance: 'model', provenanceNote: 'xps_pipe_is_readable() checks buff_list->len > 0.' },
+      { id: 'ram', label: 'MAX MEMORY', value: s.threshold, sub: 'flat ceiling', tone: 'green', provenance: 'model', provenanceNote: 'Unlike unbounded write_buff_list in Stage 8, RAM cannot exceed buff_thresh.' },
+    ],
+    events: [
+      { index: 0, time: '0.000s', source: 'source', destination: 'xps_pipe', kind: 'WRITE', detail: 'connection_source_handler() calls xps_pipe_source_write()', size: '64 KB', tone: 'blue', activeNodes: ['source', 'pipe'], activeEdges: ['src-pipe'], seqFrom: 'source', seqTo: 'pipe', seqLabel: 'pipe_source_write()' },
+      { index: 1, time: '0.015s', source: 'xps_pipe', destination: 'sink', kind: stopped ? 'STALLED' : 'READ', detail: stopped ? 'Sink stopped — zero bytes drained from buff_list' : `${s.speed} sink drains chunks via xps_pipe_sink_read()`, size: stopped ? '0 KB' : fast ? '64 KB' : '16 KB', tone: stopped ? 'red' : 'green', activeNodes: ['pipe', 'sink'], activeEdges: ['pipe-sink'], seqFrom: 'pipe', seqTo: 'sink', seqLabel: stopped ? 'sink not ready' : 'sink_read()' },
+      { index: 2, time: '0.029s', source: 'xps_pipe', destination: 'buff_thresh', kind: `${pct}%`, detail: `Buffer reaches ${usedMB} MB of ${s.threshold} threshold`, size: `${usedMB} MB`, tone: stopped ? 'red' : slow ? 'amber' : 'green', activeNodes: ['pipe'], activeEdges: [], seqFrom: 'pipe', seqTo: 'pipe', seqLabel: `len=${usedMB}MB (${pct}%)` },
+      { index: 3, time: '0.042s', source: 'xps_pipe', destination: 'source', kind: writable ? 'FLOW' : 'PAUSE', detail: writable ? 'len < buff_thresh → source continues reading' : 'Backpressure! Source pauses until sink clears space', size: '—', tone: writable ? 'green' : 'red', activeNodes: ['pipe', 'source'], activeEdges: ['bp-sig'], seqFrom: 'pipe', seqTo: 'source', seqLabel: writable ? 'is_writable = true' : 'BACKPRESSURE STOP' },
+    ],
+    steps: [
+      { id: 's10-1', shortLabel: 'Write', badge: 'SOURCE', badgeTone: 'blue', title: 'Source pushes bytes into pipe', body: 'xps_pipe decouples the reader from the writer. connection_source_handler() recv()s data and appends it to pipe->buff_list.', eventIndex: 0 },
+      { id: 's10-2', shortLabel: 'Drain', badge: stopped ? 'STOPPED' : 'SINK', badgeTone: stopped ? 'red' : 'green', title: stopped ? 'Sink stops consuming bytes' : `Sink drains at ${s.speed} speed`, body: stopped ? 'Just like a slow or stalled client, nothing leaves buff_list.' : 'connection_sink_handler() calls xps_pipe_sink_read(), send()s downstream, and clears sent bytes.', eventIndex: 1 },
+      { id: 's10-3', shortLabel: 'Threshold', badge: `${pct}% FULL`, badgeTone: stopped ? 'red' : slow ? 'amber' : 'green', title: `Fill bar hits ${usedMB} / ${threshMB} MB`, body: `The pipe enforces a hard ceiling of ${s.threshold}. Watch how picking 100 KB vs 10 MB trades memory footprint against burst absorption.`, eventIndex: 2 },
+      { id: 's10-4', shortLabel: 'Backpressure', badge: writable ? 'OPEN' : 'PAUSED', badgeTone: writable ? 'green' : 'red', title: writable ? 'Flow continues smoothly' : 'Source pauses — memory stays flat!', body: writable ? 'Because len < buff_thresh, xps_pipe_is_writable() stays true.' : 'The instant len hits buff_thresh, the loop stops firing source_handler(). Zero unbounded growth!', eventIndex: 3 },
+    ],
+    nodeStates: {
+      source: { status: writable ? 'active' : 'blocked', badge: writable ? 'reading' : 'PAUSED' },
+      pipe: { status: stopped ? 'error' : slow ? 'busy' : 'healthy', badge: `${pct}%`, fillRatio: pct / 100, fillLabel: `${usedMB} / ${threshMB} MB` },
+      sink: { status: stopped ? 'error' : slow ? 'busy' : 'healthy', badge: s.speed },
+    },
+    edgeStates: {
+      'src-pipe': { status: writable ? 'flowing' : 'blocked', tone: 'blue' },
+      'pipe-sink': { status: stopped ? 'error' : 'flowing', tone: stopped ? 'red' : 'green' },
+      'bp-sig': { status: writable ? 'idle' : 'flooding', tone: 'red' },
+    },
+  }
+}
+
+function simStage11(): SimulationOutput {
+  return {
+    impactTitle: 'Full-duplex reverse proxy with two pipes',
+    impactSummary:
+      'Port 8001 opens a non-blocking socket to 127.0.0.1:3000 via xps_upstream_create(). Two opposing xps_pipe instances move request and response bytes with independent backpressure.',
+    impactTone: 'green',
+    metrics: [
+      { id: 'route', label: 'PROXY ROUTE', value: '8001 → 3000', tone: 'blue', provenance: 'model', provenanceNote: 'Hardcoded upstream mapping in Stage 11 listener_connection_handler().' },
+      { id: 'pipes', label: 'ACTIVE PIPES', value: '2', sub: 'full duplex', tone: 'green', provenance: 'model', provenanceNote: 'One request pipe + one response pipe per proxied client.' },
+      { id: 'connect', label: 'CONNECT()', value: 'EINPROGRESS', sub: 'non-blocking', tone: 'amber', provenance: 'model', provenanceNote: 'Non-blocking upstream connect() completes asynchronously.' },
+      { id: 'backend', label: 'UPSTREAM', value: 'Python HTTP', sub: ':3000', tone: 'violet', provenance: 'model', provenanceNote: 'python -m http.server 3000 used in Stage 11 Milestone #1.' },
+    ],
+    events: [
+      { index: 0, time: '0.000s', source: 'client', destination: 'proxy :8001', kind: 'CONNECT', detail: 'Client connects to eXpServer listener on port 8001', size: '66 B', tone: 'blue', activeNodes: ['client', 'proxy'], activeEdges: ['c-p'], seqFrom: 'client', seqTo: 'proxy', seqLabel: 'GET / :8001' },
+      { index: 1, time: '0.005s', source: 'proxy :8001', destination: 'upstream :3000', kind: 'EINPROGRESS', detail: 'xps_upstream_create() opens non-blocking socket to 127.0.0.1:3000', size: '—', tone: 'blue', activeNodes: ['proxy', 'upstream'], activeEdges: ['p-pr', 'pr-u'], seqFrom: 'proxy', seqTo: 'upstream', seqLabel: 'connect(127.0.0.1:3000)' },
+      { index: 2, time: '0.011s', source: 'proxy :8001', destination: 'request pipe', kind: 'PIPE →', detail: 'Request pipe wires client->source to upstream->sink', size: '84 B', tone: 'amber', activeNodes: ['proxy', 'pipeReq', 'upstream'], activeEdges: ['p-pr', 'pr-u'], seqFrom: 'pipeReq', seqTo: 'upstream', seqLabel: 'client.src → up.sink' },
+      { index: 3, time: '0.024s', source: 'upstream :3000', destination: 'response pipe', kind: '← PIPE', detail: 'Response pipe streams HTTP 200 back from upstream->source to client->sink', size: '1.4 KB', tone: 'violet', activeNodes: ['upstream', 'pipeRes', 'proxy', 'client'], activeEdges: ['u-ps', 'ps-p', 'c-p'], seqFrom: 'upstream', seqTo: 'client', seqLabel: 'up.src → client.sink' },
+    ],
+    steps: [
+      { id: 's11-1', shortLabel: 'Accept', badge: 'PROXY', badgeTone: 'blue', title: 'Client connects to :8001', body: 'listener_connection_handler() sees port == 8001 and decides to proxy the request instead of reversing strings.', eventIndex: 0 },
+      { id: 's11-2', shortLabel: 'Upstream', badge: 'ASYNC', badgeTone: 'blue', title: 'Open non-blocking upstream socket', body: 'xps_upstream_create() connects to 127.0.0.1:3000. Returning errno == EINPROGRESS is normal and means the handshake finishes in the background.', eventIndex: 1 },
+      { id: 's11-3', shortLabel: 'Req pipe', badge: 'DUPLEX', badgeTone: 'amber', title: 'Pipe 1: Client → Upstream', body: 'Request bytes travel from client->source through Request Pipe into upstream->sink.', eventIndex: 2 },
+      { id: 's11-4', shortLabel: 'Res pipe', badge: 'STREAM', badgeTone: 'violet', title: 'Pipe 2: Upstream → Client', body: 'Response bytes flow independently in reverse. A slow client pauses only the response pipe without leaking memory.', eventIndex: 3 },
+    ],
+    nodeStates: {
+      client: { status: 'active' },
+      proxy: { status: 'healthy', badge: ':8001' },
+      pipeReq: { status: 'active', badge: '→ req', fillRatio: 0.35 },
+      pipeRes: { status: 'healthy', badge: '← res', fillRatio: 0.58 },
+      upstream: { status: 'healthy', badge: ':3000' },
+    },
+    edgeStates: {
+      'c-p': { status: 'flowing', tone: 'blue' },
+      'p-pr': { status: 'flowing', tone: 'amber' },
+      'pr-u': { status: 'flowing', tone: 'amber' },
+      'u-ps': { status: 'flowing', tone: 'violet' },
+      'ps-p': { status: 'flowing', tone: 'violet' },
+    },
+  }
+}
+
+function simStage12(s: Record<string, string>): SimulationOutput {
+  const path = s.path
+  const traversal = path === '../secret'
+  const noPerm = path === 'no others-read'
+  const denied = traversal || noPerm
+
+  return {
+    impactTitle: denied
+      ? traversal
+        ? 'Blocked: ../secret escapes public/ directory'
+        : 'Blocked: file missing S_IROTH read bit'
+      : 'Allowed: public/sample.txt streams over xps_pipe',
+    impactSummary: traversal
+      ? 'realpath() resolves the canonical path outside public/. xps_file_create() sets E_PERMISSION and returns NULL — fopen() is never called.'
+      : noPerm
+        ? 'stat() inspects st_mode & S_IROTH and finds world-read disabled. E_PERMISSION stops access before fopen() runs.'
+        : 'Both security checks pass. xps_file_create() opens public/sample.txt in binary mode and feeds disk chunks through the same xps_pipe used by sockets.',
+    impactTone: denied ? 'red' : 'green',
+    metrics: [
+      { id: 'realpath', label: 'REALPATH CHECK', value: traversal ? 'FAIL' : 'PASS', sub: traversal ? 'outside public/' : 'inside public/', tone: traversal ? 'red' : 'green', provenance: 'model', provenanceNote: 'strncmp(resolved_path, resolved_public, public_len) == 0.' },
+      { id: 'siroth', label: 'S_IROTH BIT', value: noPerm ? 'FAIL' : traversal ? 'SKIP' : 'PASS', sub: noPerm ? 'chmod 600' : 'world-read ok', tone: noPerm ? 'red' : traversal ? 'neutral' : 'green', provenance: 'model', provenanceNote: 'stat() checks st_mode & S_IROTH before fopen().' },
+      { id: 'fopen', label: 'FOPEN() CALLED', value: denied ? 'NO' : 'YES', sub: denied ? 'never touched' : 'mode "rb"', tone: denied ? 'amber' : 'green', provenance: 'model', provenanceNote: 'No file descriptor is opened when validation fails.' },
+      { id: 'result', label: 'RETURN CODE', value: denied ? 'E_PERMISSION' : 'OK', tone: denied ? 'red' : 'green', provenance: 'model', provenanceNote: 'Error code written to *error pointer by xps_file_create().' },
+    ],
+    events: [
+      { index: 0, time: '0.000s', source: 'client :8002', destination: 'xps_file_create', kind: 'REQUEST', detail: `Requested path: "${path}"`, size: '—', tone: 'blue', activeNodes: ['client', 'guard'], activeEdges: ['c-g'], seqFrom: 'client', seqTo: 'guard', seqLabel: `create("${path}")` },
+      { index: 1, time: '0.003s', source: 'realpath()', destination: 'stat()', kind: denied ? 'DENY' : 'ALLOW', detail: traversal ? 'Canonical path escapes public/ → abort' : noPerm ? 'S_IROTH permission bit is 0 → abort' : 'Contained in public/ and S_IROTH is set', size: '—', tone: denied ? 'red' : 'green', activeNodes: ['guard'], activeEdges: [], seqFrom: 'guard', seqTo: 'guard', seqLabel: denied ? 'E_PERMISSION' : 'checks OK' },
+      { index: 2, time: '0.006s', source: 'xps_file_create', destination: denied ? 'client :8002' : 'disk file', kind: denied ? 'ABORT' : 'OPEN', detail: denied ? 'Returned NULL; fopen() was NEVER called' : 'fopen("rb") succeeded; file_source_handler attached', size: denied ? '0 B' : '2.4 KB', tone: denied ? 'red' : 'green', activeNodes: denied ? ['guard', 'client'] : ['guard', 'file'], activeEdges: denied ? ['c-g'] : ['g-f'], seqFrom: 'guard', seqTo: denied ? 'client' : 'file', seqLabel: denied ? 'NULL (E_PERMISSION)' : 'fopen("rb")' },
+      { index: 3, time: '0.014s', source: denied ? 'guard' : 'xps_pipe', destination: 'client sink', kind: denied ? 'SAFE' : 'STREAM', detail: denied ? 'No sensitive bytes left the server' : 'fread() chunks stream through xps_pipe to client :8002', size: denied ? '0 B' : '2.4 KB', tone: denied ? 'violet' : 'amber', activeNodes: denied ? ['guard'] : ['file', 'pipe', 'sink'], activeEdges: denied ? [] : ['f-p', 'p-s'], seqFrom: denied ? 'guard' : 'pipe', seqTo: 'sink', seqLabel: denied ? 'no leak' : 'send(file chunks)' },
+    ],
+    steps: [
+      { id: 's12-1', shortLabel: 'Request', badge: 'PORT 8002', badgeTone: 'blue', title: `Client asks for "${path}"`, body: 'listener_connection_handler() calls xps_file_create() for connections on port 8002.', eventIndex: 0 },
+      { id: 's12-2', shortLabel: 'Validate', badge: denied ? 'BLOCKED' : 'SAFE', badgeTone: denied ? 'red' : 'green', title: 'realpath() + S_IROTH gatekeeper', body: traversal ? 'realpath() expands "../secret" and sees it does not start with public/. Attack neutralized!' : noPerm ? 'Even inside public/, files without others-read (S_IROTH) are rejected.' : 'Both the directory prefix check and POSIX world-read check pass.', eventIndex: 1 },
+      { id: 's12-3', shortLabel: 'Open', badge: denied ? 'SKIPPED' : 'FOPEN', badgeTone: denied ? 'red' : 'green', title: denied ? 'fopen() is never executed' : 'Open file as a pipe source', body: denied ? 'xps_file_create() immediately sets *error = E_PERMISSION and returns NULL.' : 'file->source is attached directly to an xps_pipe—reusing the exact same backpressure engine as sockets.', eventIndex: 2 },
+      { id: 's12-4', shortLabel: 'Stream', badge: denied ? '0 BYTES' : 'STREAM', badgeTone: denied ? 'violet' : 'amber', title: denied ? 'Zero bytes leaked' : 'Bytes flow from disk to client', body: denied ? 'Try switching to "public/sample.txt" to watch the disk-to-pipe stream.' : 'file_source_handler() calls fread() and writes chunks until feof().', eventIndex: 3 },
+    ],
+    nodeStates: {
+      client: { status: 'active' },
+      guard: { status: denied ? 'error' : 'healthy', badge: denied ? 'DENIED' : 'PASS' },
+      file: { status: denied ? 'idle' : 'healthy', badge: denied ? 'unopened' : 'rb open' },
+      pipe: { status: denied ? 'idle' : 'active', badge: denied ? 'empty' : 'streaming', fillRatio: denied ? 0 : 0.42 },
+      sink: { status: denied ? 'idle' : 'healthy', badge: denied ? '0 B' : '2.4 KB' },
+    },
+    edgeStates: {
+      'c-g': { status: denied ? 'error' : 'flowing', tone: denied ? 'red' : 'blue' },
+      'g-f': { status: denied ? 'blocked' : 'flowing', tone: 'green' },
+      'f-p': { status: denied ? 'idle' : 'flowing', tone: 'amber' },
+      'p-s': { status: denied ? 'idle' : 'flowing', tone: 'amber' },
+    },
+  }
+}
+
+function simStage13(s: Record<string, string>): SimulationOutput {
+  const down = s.upstream === 'down'
+
+  return {
+    impactTitle: down
+      ? 'Upstream down — error flag set, session closes cleanly'
+      : 'Session hub routing 5 endpoints in full duplex',
+    impactSummary: down
+      ? 'upstream_connected stays false. The close handler sets upstream_error_res_set = true, and session_check_destroy() sees no remaining active flow and frees the session cleanly.'
+      : 'xps_session_t coordinates client_source, client_sink, upstream_source, upstream_sink, and file_sink using to_client_buff and from_client_buff ready flags.',
+    impactTone: down ? 'red' : 'green',
+    metrics: [
+      { id: 'conn', label: 'UPSTREAM_CONNECTED', value: down ? 'false' : 'true', tone: down ? 'red' : 'green', provenance: 'model', provenanceNote: 'Set to true once upstream exchanges bytes or connects.' },
+      { id: 'err', label: 'ERROR_RES_SET', value: down ? 'true' : 'false', tone: down ? 'red' : 'green', provenance: 'model', provenanceNote: 'upstream_error_res() flips this flag on premature close.' },
+      { id: 'endpoints', label: 'ACTIVE ENDPOINTS', value: down ? '0 / 5' : '4 / 5', sub: 'file idle on :8001', tone: down ? 'amber' : 'blue', provenance: 'model', provenanceNote: '5 endpoints: client src/sink, upstream src/sink, file sink.' },
+      { id: 'state', label: 'SESSION STATE', value: down ? 'CLOSED' : 'FLOWING', tone: down ? 'red' : 'green', provenance: 'model', provenanceNote: 'Evaluated by session_check_destroy().' },
+    ],
+    events: [
+      { index: 0, time: '0.000s', source: 'listener', destination: 'xps_session_t', kind: 'CREATE', detail: 'Session allocates 5 endpoints and sets buffers to NULL', size: '—', tone: 'blue', activeNodes: ['csrc', 'session'], activeEdges: ['cs-s'], seqFrom: 'csrc', seqTo: 'session', seqLabel: 'xps_session_create()' },
+      { index: 1, time: '0.006s', source: 'xps_session_t', destination: 'upstream :3000', kind: down ? 'ERROR' : 'CONNECT', detail: down ? 'Upstream :3000 refused/down — upstream_connected remains false' : 'Upstream connected; upstream_connected = true', size: '—', tone: down ? 'red' : 'green', activeNodes: ['session', 'usink'], activeEdges: ['s-uk'], seqFrom: 'session', seqTo: 'usink', seqLabel: down ? 'ECONNREFUSED' : 'connected=true' },
+      { index: 2, time: '0.014s', source: down ? 'close_handler' : 'upstream src', destination: 'xps_session_t', kind: down ? 'FLAG ERR' : 'FLOW', detail: down ? 'upstream_error_res_set = true; buffers flushed' : 'Response flows through to_client_buff → client_source', size: down ? '0 B' : '1.2 KB', tone: down ? 'red' : 'amber', activeNodes: down ? ['session'] : ['usrc', 'session', 'csink'], activeEdges: down ? [] : ['us-s', 's-ck'], seqFrom: 'usrc', seqTo: 'session', seqLabel: down ? 'error_res_set=true' : 'to_client_buff' },
+      { index: 3, time: '0.022s', source: 'session_check_destroy', destination: 'core->sessions', kind: down ? 'DESTROY' : 'ALIVE', detail: down ? 'Zero active flows remain → xps_session_destroy()' : 'client↔upstream flows active; session stays alive', size: '—', tone: down ? 'red' : 'green', activeNodes: ['session'], activeEdges: [], seqFrom: 'session', seqTo: 'csink', seqLabel: down ? 'destroy()' : 'keep alive' },
+    ],
+    steps: [
+      { id: 's13-1', shortLabel: 'Create', badge: 'HUB', badgeTone: 'blue', title: 'Session wraps every connection', body: 'Starting in Stage 13, listeners no longer call xps_upstream_create() directly. Every connection creates an xps_session_t that owns the routing.', eventIndex: 0 },
+      { id: 's13-2', shortLabel: 'Upstream', badge: down ? 'DOWN' : 'UP', badgeTone: down ? 'red' : 'green', title: down ? 'Upstream server is unreachable' : 'Upstream attaches cleanly', body: down ? 'The upstream socket closes immediately without connecting, leaving upstream_connected = false.' : 'Ports 8001 wire session->upstream_source and session->upstream_sink into the duplex pipes.', eventIndex: 1 },
+      { id: 's13-3', shortLabel: 'Flags', badge: down ? 'ERR FLAG' : 'BUFFERS', badgeTone: down ? 'red' : 'amber', title: down ? 'upstream_error_res_set flips true' : 'Buffers coordinate ready flags', body: down ? 'The close handler marks the error flag so the session can distinguish a dead backend from a normal EOF.' : 'When to_client_buff is NULL, upstream_sink becomes ready; once filled, client_source writes it out.', eventIndex: 2 },
+      { id: 's13-4', shortLabel: 'Lifecycle', badge: down ? 'DESTROYED' : 'ACTIVE', badgeTone: down ? 'red' : 'green', title: down ? 'Clean teardown with zero leaks' : 'Ready for Phase 2 HTTP parsing', body: down ? 'session_check_destroy() verifies none of the 3 flows remain active and calls xps_session_destroy().' : 'Next in Phase 2, xps_http will parse requests right inside this session hub!', eventIndex: 3 },
+    ],
+    nodeStates: {
+      csrc: { status: down ? 'idle' : 'active' },
+      csink: { status: down ? 'idle' : 'healthy' },
+      session: { status: down ? 'error' : 'healthy', badge: down ? 'ERR FLAG' : 'FLOWING' },
+      usrc: { status: down ? 'error' : 'healthy', badge: down ? 'DOWN' : ':3000' },
+      usink: { status: down ? 'error' : 'healthy', badge: down ? 'closed' : 'open' },
+      file: { status: 'idle', badge: ':8002 idle' },
+    },
+    edgeStates: {
+      'cs-s': { status: down ? 'idle' : 'flowing', tone: 'blue' },
+      's-ck': { status: down ? 'idle' : 'flowing', tone: 'violet' },
+      's-uk': { status: down ? 'error' : 'flowing', tone: down ? 'red' : 'green' },
+      'us-s': { status: down ? 'error' : 'flowing', tone: down ? 'red' : 'amber' },
+      'f-s': { status: 'idle' },
+    },
+  }
+}
+
+function simStage20(s: Record<string, string>): SimulationOutput {
+  const ipHash = s.strategy === 'ip_hash'
+  const cDown = s.serverC === 'down'
+
+  // Simulate 6 requests from 3 distinct client IPs
+  const reqs = [
+    { client: '127.0.0.1', ipNum: 1 },
+    { client: '127.0.0.1', ipNum: 1 },
+    { client: '127.0.0.2', ipNum: 2 },
+    { client: '127.0.0.1', ipNum: 1 },
+    { client: '127.0.0.3', ipNum: 3 },
+    { client: '127.0.0.2', ipNum: 2 },
+  ]
+
+  const targets = reqs.map((r, i) => (ipHash ? r.ipNum % 3 : i % 3))
+  const counts = [0, 0, 0]
+  for (const t of targets) counts[t]++
+  const failed = cDown ? counts[2] : 0
+  const errPct = Math.round((failed / reqs.length) * 100)
+  const healthy = cDown ? 2 : 3
+
+  const nodeNames = ['s0', 's1', 's2']
+  const portNames = [':3000', ':3001', ':3002']
+
+  const events = reqs.map((r, i) => {
+    const idx = targets[i]
+    const hitDead = cDown && idx === 2
+    return {
+      index: i,
+      time: `0.0${i * 4}s`,
+      source: r.client,
+      destination: `upstream ${portNames[idx]}`,
+      kind: hitDead ? '502 ERR' : ipHash ? 'IP_HASH' : 'RR',
+      detail: hitDead
+        ? `Routed to dead :3002 — no health check removes it!`
+        : ipHash
+          ? `inet_pton(${r.client}) % 3 = ${idx} (sticky)`
+          : `counter(${i}) % 3 = ${idx}`,
+      size: hitDead ? '0 B' : '240 B',
+      tone: hitDead ? ('red' as const) : ipHash ? ('amber' as const) : ('green' as const),
+      activeNodes: ['clients', 'lb', nodeNames[idx]],
+      activeEdges: ['c-lb', `lb-${nodeNames[idx]}`],
+      seqFrom: 'clients',
+      seqTo: nodeNames[idx],
+      seqLabel: hitDead ? `${r.client} → DEAD :3002` : `${r.client} → ${portNames[idx]}`,
+    }
+  })
+
+  return {
+    impactTitle: cDown
+      ? `${errPct}% of requests fail on dead Upstream C (:3002)`
+      : ipHash
+        ? `ip_hash skews traffic ${counts[0]} / ${counts[1]} / ${counts[2]} (sticky)`
+        : 'round_robin splits evenly: 2 / 2 / 2 across upstreams',
+    impactSummary: cDown
+      ? 'Without active health checks, Stage 20 keeps sending requests to index 2 (:3002) whenever the counter or IP hash picks it. Notice how 127.0.0.1 is safe on :3001 while 127.0.0.2 loses every request if hashed to :3002!'
+      : ipHash
+        ? 'Repeated requests from 127.0.0.1 always land on :3001 — great for session affinity, though uneven client distributions create load skew.'
+        : 'Every incoming request increments route->_round_robin_counter and wraps modulo 3, giving perfect sequential balance.',
+    impactTone: cDown ? 'red' : ipHash ? 'amber' : 'green',
+    metrics: [
+      { id: 'healthy', label: 'HEALTHY SERVERS', value: `${healthy} / 3`, tone: cDown ? 'amber' : 'green', provenance: 'model', provenanceNote: 'Simulated pool health for localhost:3000, :3001, :3002.' },
+      { id: 'err', label: 'ERROR RATE', value: `${errPct}%`, sub: `${failed} of 6 failed`, tone: errPct > 0 ? 'red' : 'green', provenance: 'derived', provenanceNote: 'Derived from failed / total simulated requests hitting :3002.' },
+      { id: 'split', label: 'LOAD SPLIT', value: `${counts[0]}·${counts[1]}·${counts[2]}`, sub: ':3000 :3001 :3002', tone: ipHash ? 'amber' : 'blue', provenance: 'derived', provenanceNote: 'Count of requests assigned to each upstream index.' },
+      { id: 'algo', label: 'STRATEGY', value: ipHash ? 'ip_hash' : 'round_robin', tone: 'violet', provenance: 'model', provenanceNote: 'Configured in route.load_balancing inside xps_config.c.' },
+    ],
+    events,
+    steps: [
+      { id: 's20-1', shortLabel: 'Req 1', badge: 'ROUTE', badgeTone: 'blue', title: `127.0.0.1 hits ${portNames[targets[0]]}`, body: ipHash ? 'inet_pton("127.0.0.1") % 3 pins this client to the same upstream index every time.' : 'counter starts at 0 → 0 % 3 = 0 sends Request 1 to localhost:3000.', eventIndex: 0 },
+      { id: 's20-2', shortLabel: 'Req 2', badge: ipHash ? 'STICKY' : 'ROTATE', badgeTone: ipHash ? 'amber' : 'green', title: ipHash ? 'Same IP stays pinned!' : 'Next request rotates to :3001', body: ipHash ? 'A second request from 127.0.0.1 hashes to the exact same backend — ideal for local caches or stateful sessions.' : 'Round-robin ignores client IP and advances counter to 1 → :3001.', eventIndex: 1 },
+      { id: 's20-3', shortLabel: 'Req 3', badge: cDown && targets[2] === 2 ? '502 FAIL' : 'POOL', badgeTone: cDown && targets[2] === 2 ? 'red' : 'green', title: `127.0.0.2 lands on ${portNames[targets[2]]}`, body: cDown && targets[2] === 2 ? 'Because Stage 20 has no health check yet, requests routed to :3002 fail immediately.' : 'All three backends share the incoming traffic pool.', eventIndex: 2 },
+      { id: 's20-4', shortLabel: 'Skew', badge: ipHash ? 'SKEW' : 'EVEN', badgeTone: ipHash ? 'amber' : 'green', title: `Split across pool: ${counts[0]} / ${counts[1]} / ${counts[2]}`, body: ipHash ? 'Notice how one hot IP (127.0.0.1 sent 3 requests) puts half the load on a single server!' : 'Round-robin keeps every upstream balanced at 2 requests each. Toggle Upstream C "Down" to see failure impact!', eventIndex: 5 },
+    ],
+    nodeStates: {
+      clients: { status: 'active', badge: '6 reqs' },
+      lb: { status: 'healthy', badge: ipHash ? 'ip_hash' : 'round_robin' },
+      s0: { status: 'healthy', badge: `${counts[0]} req`, fillRatio: counts[0] / 4, fillLabel: `${Math.round((counts[0] / 6) * 100)}%` },
+      s1: { status: 'healthy', badge: `${counts[1]} req`, fillRatio: counts[1] / 4, fillLabel: `${Math.round((counts[1] / 6) * 100)}%` },
+      s2: { status: cDown ? 'error' : 'healthy', badge: cDown ? 'OUT / DOWN' : `${counts[2]} req`, fillRatio: cDown ? 0 : counts[2] / 4, fillLabel: cDown ? 'DOWN' : `${Math.round((counts[2] / 6) * 100)}%` },
+    },
+    edgeStates: {
+      'c-lb': { status: 'flowing', tone: 'blue' },
+      'lb-s0': { status: counts[0] > 0 ? 'flowing' : 'idle', tone: ipHash ? 'amber' : 'green' },
+      'lb-s1': { status: counts[1] > 0 ? 'flowing' : 'idle', tone: ipHash ? 'amber' : 'green' },
+      'lb-s2': { status: cDown ? 'error' : counts[2] > 0 ? 'flowing' : 'idle', tone: cDown ? 'red' : ipHash ? 'amber' : 'green' },
+    },
+  }
+}
