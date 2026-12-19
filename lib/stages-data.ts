@@ -2132,7 +2132,7 @@ if (compress) {
     shortTitle: 'Load Balancing',
     subtitle: 'Distribute reverse-proxy requests with round_robin or ip_hash.',
     description:
-      'eXpServer Stage 20: xps_config_lookup() spreads incoming traffic across three upstream servers (localhost:3000–3002). Compare sequential round_robin against sticky ip_hash—and see what happens when Server C goes down.',
+      'Stage 20 spreads reverse-proxy traffic across three upstream servers (localhost:3000–3002) with load balancing in xps_config_lookup(). /api uses round_robin so each request advances _round_robin_counter % 3; /sticky uses ip_hash so each client IP stays pinned to one backend; everything else redirects 302 to https://expserver.github.io. Compare the two strategies, take Server C down to see 502 Bad Gateway, and edit the same routes live in the Config Lab below.',
     bigIdea: 'One front door for many upstreams — round_robin balances evenly, ip_hash keeps clients sticky.',
     port: '8002 → 3000–3002',
     docUrl: 'https://expserver.github.io/roadmap/phase-3/stage-20.html',
