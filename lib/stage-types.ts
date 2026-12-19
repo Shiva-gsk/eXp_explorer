@@ -17,6 +17,9 @@ export type NodeKind =
   | 'lb'
   | 'shield'
   | 'server'
+  | 'redirect'
+  | 'directory'
+  | 'gzip'
 
 export type NodeStatus = 'idle' | 'active' | 'healthy' | 'busy' | 'blocked' | 'error'
 
@@ -130,7 +133,8 @@ export interface CodeSnippet {
 
 export interface StageMeta {
   id: number
-  phase: 1 | 3
+  /** Roadmap phase: 0 TCP foundations, 1 core architecture, 2 HTTP & config, 3 security & scaling. */
+  phase: 0 | 1 | 2 | 3
   phaseLabel: string
   title: string
   shortTitle: string
@@ -139,7 +143,7 @@ export interface StageMeta {
   bigIdea: string
   port: string
   docUrl: string
-  badge?: 'LIVE CONTROLS' | 'PREVIEW'
+  badge?: 'LIVE CONTROLS' | 'CONFIG LAB' | 'PREVIEW'
   concepts: string[]
   learnItems: string[]
   keyFiles: string[]
@@ -147,6 +151,8 @@ export interface StageMeta {
   edges: StageEdgeDef[]
   controls?: ControlDef[]
   presets?: ScenarioPreset[]
+  /** Stage 16–20 render the real-time xps_config.json Config Lab. */
+  configLab?: boolean
   snippet: CodeSnippet
   legend: Array<{ label: string; tone: EventTone }>
 }
