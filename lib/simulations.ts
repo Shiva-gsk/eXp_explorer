@@ -7,12 +7,16 @@ import {
 import {
   DEFAULT_XPS_CONFIG,
   buildRuntime,
+  decideGzip,
+  estimateGzipBytes,
   formatBytes,
   generateDirectoryListing,
   getVirtualEntry,
+  ipPolicyReason,
   isIpAllowed,
   listVirtualDirectory,
   parseXpsConfig,
+  presetForStage,
   reasonPhrase,
   resolveXpsRequest,
   type XpsRequestInput,
@@ -61,6 +65,8 @@ export function runSimulation(stage: StageMeta, settings: Record<string, string>
       return simStage16(s)
     case 17:
       return simStage17(s)
+    case 18:
+      return simStage18(s)
     case 20:
       return simStage20(s)
     default:
@@ -2361,6 +2367,338 @@ function simStage17(s: Record<string, string>): SimulationOutput {
       'fs-html': { status: 'idle' },
       'html-session': { status: 'flowing', tone: 'green' },
       'session-client': { status: 'flowing', tone: 'green' },
+    },
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Stage 18 — IP Whitelist / Blacklist (Phase 2)                             */
+/* -------------------------------------------------------------------------- */
+
+type IpRuleKind = 'both' | 'whitelist' | 'blacklist' | 'none'
+
+function ipListsForRule(rule: IpRuleKind): { whitelist: string[]; blacklist: string[] } {
+  if (rule === 'whitelist') return { whitelist: ['127.0.0.1', '127.0.0.2'], blacklist: [] }
+  if (rule === 'blacklist') return { whitelist: [], blacklist: ['127.0.0.2'] }
+  if (rule === 'none') return { whitelist: [], blacklist: [] }
+  return { whitelist: ['127.0.0.1', '127.0.0.2'], blacklist: ['127.0.0.2'] }
+}
+
+function simStage18(s: Record<string, string>): SimulationOutput {
+  const rawRule = s.rule ?? 'both'
+  const rule: IpRuleKind =
+    rawRule === 'whitelist' || rawRule === 'blacklist' || rawRule === 'none' ? rawRule : 'both'
+  const rawIp = s.clientIp ?? '127.0.0.1'
+  const clientIp = ['127.0.0.1', '127.0.0.2', '127.0.0.3'].includes(rawIp) ? rawIp : '127.0.0.1'
+
+  const { whitelist, blacklist } = ipListsForRule(rule)
+  const preset = parseXpsConfig(presetForStage(18).text)
+  const config = preset.config!
+  const route = config.servers[0].routes[0]
+  route.ip_whitelist = whitelist
+  route.ip_blacklist = blacklist
+  const runtime = buildRuntime(config)
+
+  const res = resolveXpsRequest(
+    runtime,
+    { port: 8001, host: 'localhost', path: '/', clientIp, acceptEncoding: 'identity' },
+    { directoryBrowsing: true },
+  )
+  const allowed = isIpAllowed(whitelist, blacklist, clientIp)
+  const policyReason = ipPolicyReason(whitelist, blacklist, clientIp)
+  const indexBody = getVirtualEntry('public/index.html')?.body ?? ''
+  const bodyBytes = res.bodyBytes
+  const wireBytes = res.wireBytes
+  const headerCount = res.headers.length
+
+  const effectiveList = whitelist.filter((ip) => !blacklist.includes(ip))
+  const precedenceNote =
+    rule === 'both'
+      ? `whitelist wins — [${whitelist.join(', ')}] minus blacklist [${blacklist.join(', ')}] leaves [${effectiveList.join(', ')}]`
+      : rule === 'whitelist'
+        ? 'whitelist only — an IP must appear in ip_whitelist to pass'
+        : rule === 'blacklist'
+          ? 'blacklist only — every IP passes except the listed ones'
+          : 'no lists configured — no policy check is attached to the route'
+
+  const listsSummary =
+    rule === 'both'
+      ? 'ip_whitelist + ip_blacklist'
+      : rule === 'whitelist'
+        ? 'ip_whitelist only'
+        : rule === 'blacklist'
+          ? 'ip_blacklist only'
+          : 'no IP lists'
+
+  const policyDetail = `${clientIp} → ${allowed ? 'allowed' : 'denied'} (${policyReason}) · ${precedenceNote}`
+  const responseDetail = `xps_http_res_serialize() → HTTP/1.1 ${res.status} ${res.reason} · Content-Type: text/html · Content-Length: ${bodyBytes} · ${headerCount} headers · ${formatBytes(wireBytes)}`
+
+  const events: EventRow[] = []
+  const add = (event: Omit<EventRow, 'index'>) => addEvent(events, event)
+
+  const iReq = add({
+    time: '0.000s',
+    source: 'HTTP Client',
+    destination: 'xps_config_lookup()',
+    kind: 'REQUEST',
+    detail: `GET / HTTP/1.1 · Host: localhost:8001 · source ${clientIp}${clientIp === '127.0.0.2' ? ' (curl --interface 127.0.0.2)' : ''}`,
+    size: '—',
+    tone: 'blue',
+    activeNodes: ['client', 'lookup'],
+    activeEdges: ['c-lookup'],
+    seqFrom: 'client',
+    seqTo: 'lookup',
+    seqLabel: `GET / from ${clientIp}`,
+  })
+  const iLookup = add({
+    time: '0.004s',
+    source: 'xps_config_lookup()',
+    destination: 'route policy fields',
+    kind: 'LOOKUP',
+    detail: `longest prefix "/" → file_serve · ip_whitelist [${whitelist.join(', ') || '—'}] · ip_blacklist [${blacklist.join(', ') || '—'}]`,
+    size: '—',
+    tone: 'blue',
+    activeNodes: ['lookup', 'rule'],
+    activeEdges: ['lookup-rule'],
+    seqFrom: 'lookup',
+    seqTo: 'rule',
+    seqLabel: 'route matched → policy',
+  })
+  const iPolicy = add({
+    time: '0.006s',
+    source: 'route policy fields',
+    destination: allowed ? 'session_process_request()' : 'HTTP 403 Forbidden',
+    kind: 'POLICY',
+    detail: policyDetail,
+    size: '—',
+    tone: allowed ? 'green' : 'red',
+    activeNodes: allowed ? ['rule', 'session'] : ['rule', 'deny'],
+    activeEdges: allowed ? ['rule-session'] : ['rule-deny'],
+    seqFrom: 'rule',
+    seqTo: allowed ? 'session' : 'deny',
+    seqLabel: allowed ? 'allowed' : 'denied → 403',
+  })
+  const iAction = allowed
+    ? add({
+        time: '0.008s',
+        source: 'session_process_request()',
+        destination: 'xps_file',
+        kind: 'ACTION',
+        detail: `REQ_FILE_SERVE → xps_file_create("public/index.html") · dir_path ../public/ · index [index.html]`,
+        size: formatBytes(bodyBytes),
+        tone: 'green',
+        activeNodes: ['session', 'file'],
+        activeEdges: ['session-file'],
+        seqFrom: 'session',
+        seqTo: 'file',
+        seqLabel: 'file_serve',
+      })
+    : add({
+        time: '0.008s',
+        source: 'session_process_request()',
+        destination: 'HTTP 403 Forbidden',
+        kind: 'DENY',
+        detail: `returns HTTP_FORBIDDEN before any action — ${clientIp} rejected by policy · no xps_file_create(), no index.html, no upstream`,
+        size: '—',
+        tone: 'red',
+        activeNodes: ['rule', 'deny'],
+        activeEdges: ['rule-deny'],
+        seqFrom: 'rule',
+        seqTo: 'deny',
+        seqLabel: '403 Forbidden',
+      })
+  const iResponse = add({
+    time: '0.010s',
+    source: allowed ? 'session_process_request()' : 'xps_http_res_create(core, 403)',
+    destination: 'to_client_buff',
+    kind: 'RESPONSE',
+    detail: responseDetail,
+    size: formatBytes(wireBytes),
+    tone: allowed ? 'green' : 'red',
+    activeNodes: allowed ? ['session', 'file', 'out'] : ['deny', 'out'],
+    activeEdges: allowed ? ['file-out'] : ['deny-out'],
+    seqFrom: allowed ? 'file' : 'deny',
+    seqTo: 'out',
+    seqLabel: `${res.status} ${res.reason}`,
+  })
+  const iSend = add({
+    time: '0.012s',
+    source: 'client_sink',
+    destination: 'HTTP Client',
+    kind: 'SEND',
+    detail: allowed
+      ? `send() writes ${formatBytes(wireBytes)} — the browser renders public/index.html (${indexBody.length} B, 200 OK)`
+      : `send() writes ${formatBytes(wireBytes)} — curl prints "HTTP/1.1 403 Forbidden"; public/index.html is never opened`,
+    size: formatBytes(wireBytes),
+    tone: allowed ? 'green' : 'red',
+    activeNodes: ['out', 'client'],
+    activeEdges: ['out-client'],
+    seqFrom: 'out',
+    seqTo: 'client',
+    seqLabel: `${res.status} ${res.reason}`,
+  })
+
+  const steps: GuidedStep[] = [
+    {
+      id: 's18-1',
+      shortLabel: 'Request',
+      badge: 'REQUEST',
+      badgeTone: 'blue',
+      title: `Request arrives from ${clientIp}`,
+      body: allowed
+        ? `GET / reaches port 8001. The route sees the client's source address ${clientIp} — with curl you choose it using --interface ${clientIp}.`
+        : `GET / reaches port 8001 from source address ${clientIp}. Before the route opens any file, it will consult its two IP vectors.`,
+      eventIndex: iReq,
+    },
+    {
+      id: 's18-2',
+      shortLabel: 'Route match',
+      badge: 'LOOKUP',
+      badgeTone: 'blue',
+      title: 'xps_config_lookup() matches "/" → file_serve',
+      body: rule === 'none'
+        ? 'The longest req_path prefix is "/" → file_serve. This route has empty ip_whitelist and ip_blacklist vectors, so no policy check is attached to it.'
+        : `The longest req_path prefix is "/" → file_serve. parse_route() initialized ip_whitelist [${whitelist.join(', ') || '—'}] and ip_blacklist [${blacklist.join(', ') || '—'}] on this route, so the session runs the IP policy before any file or upstream.`,
+      eventIndex: iLookup,
+    },
+    {
+      id: 's18-3',
+      shortLabel: 'Policy',
+      badge: 'POLICY',
+      badgeTone: allowed ? 'green' : 'red',
+      title: allowed ? `${clientIp} passes the IP policy` : `${clientIp} is rejected by the IP policy`,
+      body:
+        rule === 'both'
+          ? `Whitelist wins: elements of ip_blacklist are removed from ip_whitelist first — [${whitelist.join(', ')}] − [${blacklist.join(', ')}] = [${effectiveList.join(', ') || '—'}]. ${clientIp} is ${allowed ? `still on that effective list → allowed (${policyReason}).` : `not on the effective list → denied (${policyReason}).`}`
+          : rule === 'whitelist'
+            ? `With ip_whitelist present, only listed clients pass. ${clientIp} is ${allowed ? 'in the whitelist → allowed.' : 'missing from the whitelist → denied.'}`
+            : rule === 'blacklist'
+              ? `Without a whitelist, ip_blacklist alone decides. ${clientIp} is ${allowed ? 'not blacklisted → allowed.' : 'blacklisted → denied.'}`
+              : 'No whitelist and no blacklist: the check is skipped and the client is allowed through.',
+      eventIndex: iPolicy,
+    },
+    {
+      id: 's18-4',
+      shortLabel: allowed ? 'File action' : 'Short-circuit',
+      badge: allowed ? 'ALLOWED' : '403',
+      badgeTone: allowed ? 'green' : 'red',
+      title: allowed
+        ? 'Allowed → REQ_FILE_SERVE streams public/index.html'
+        : 'Denied → HTTP_FORBIDDEN, no file or upstream touched',
+      body: allowed
+        ? 'session_process_request() only sees lookup results from a permitted client, so it proceeds normally: xps_file_create("public/index.html"), Content-Type text/html, Content-Length set, and the file is piped to the response.'
+        : 'session_process_request() converts the failed policy check into 403 Forbidden immediately. xps_file_create() is never called and no reverse_proxy upstream is contacted, so a denied client cannot even probe which files exist.',
+      eventIndex: iAction,
+    },
+    {
+      id: 's18-5',
+      shortLabel: 'Response',
+      badge: 'SERIALIZE',
+      badgeTone: allowed ? 'green' : 'red',
+      title: `HTTP/1.1 ${res.status} ${res.reason} serialized into to_client_buff`,
+      body: `xps_http_res_create(core, ${res.status}) + default headers + Content-Type: text/html + Content-Length: ${bodyBytes} serialize into ${formatBytes(wireBytes)}. ${allowed ? 'The body is the 412-byte public/index.html page.' : 'The body is a short error page explaining the policy rejection.'}`,
+      eventIndex: iResponse,
+    },
+    {
+      id: 's18-6',
+      shortLabel: 'Send',
+      badge: 'SEND',
+      badgeTone: 'green',
+      title: 'Response reaches the client',
+      body: allowed
+        ? 'client_sink writes the 200 OK response and the browser renders index.html. Try another client IP — 127.0.0.2 sits in both lists, so the blacklist removes it from the whitelist and it gets 403.'
+        : 'client_sink sends the 403 response. To let this client through, either add its IP to ip_whitelist, remove it from ip_blacklist, or drop the lists in the config — the trace rebuilds immediately.',
+      eventIndex: iSend,
+      callout: rule === 'both' ? 'Precedence: when both lists exist, the blacklist removes entries from the whitelist.' : undefined,
+    },
+  ]
+
+  const ruleLabel =
+    rule === 'both'
+      ? 'Whitelist + blacklist'
+      : rule === 'whitelist'
+        ? 'Whitelist only'
+        : rule === 'blacklist'
+          ? 'Blacklist only'
+          : 'No lists configured'
+
+  return {
+    impactTitle: allowed
+      ? `${clientIp} allowed → 200 OK serves public/index.html`
+      : `${clientIp} denied → 403 Forbidden before any file is opened`,
+    impactSummary: allowed
+      ? `${ruleLabel}: ${precedenceNote}. ${clientIp} passes, so session_process_request() proceeds with REQ_FILE_SERVE and returns public/index.html (${bodyBytes} B, text/html) as a 200 OK.`
+      : `${ruleLabel}: ${precedenceNote}. is_ip_allowed() returns false for ${clientIp} (${policyReason}), so session_process_request() short-circuits with HTTP 403 Forbidden and a ${bodyBytes} B error page — xps_file_create() and any reverse_proxy upstream are never reached.`,
+    impactTone: allowed ? 'green' : 'red',
+    metrics: [
+      {
+        id: 'client',
+        label: 'CLIENT IP',
+        value: clientIp,
+        sub: ruleLabel,
+        tone: 'blue',
+        provenance: 'simulated',
+        provenanceNote: 'Source address seen by session_process_request() when checking the route policy.',
+      },
+      {
+        id: 'verdict',
+        label: 'VERDICT',
+        value: allowed ? 'ALLOWED' : 'DENIED',
+        sub: policyReason,
+        tone: allowed ? 'green' : 'red',
+        provenance: 'derived',
+        provenanceNote: 'isIpAllowed(ip_whitelist, ip_blacklist, clientIp) + ipPolicyReason().',
+      },
+      {
+        id: 'lists',
+        label: 'LISTS',
+        value:
+          rule === 'both'
+            ? 'Blacklist wins'
+            : rule === 'whitelist'
+              ? 'Whitelist alone'
+              : rule === 'blacklist'
+                ? 'Blacklist alone'
+                : 'None',
+        sub: whitelist.length || blacklist.length
+          ? `allow [${whitelist.join(', ') || '—'}] · deny [${blacklist.join(', ') || '—'}]`
+          : 'policy check skipped',
+        tone: rule === 'both' ? 'amber' : whitelist.length > 0 ? 'blue' : blacklist.length > 0 ? 'amber' : 'neutral',
+        provenance: 'model',
+        provenanceNote: 'Rule vectors from the route block in xps_config.json (Stage 18 experiment).',
+      },
+      {
+        id: 'response',
+        label: 'RESPONSE',
+        value: `${res.status} ${res.reason}`,
+        sub: `${formatBytes(wireBytes)} · text/html`,
+        tone: allowed ? 'green' : 'red',
+        provenance: 'simulated',
+        provenanceNote: allowed
+          ? 'Body length of the public/index.html fixture served by REQ_FILE_SERVE.'
+          : 'Length of the generated 403 error page returned before any route action.',
+      },
+    ],
+    events,
+    steps,
+    nodeStates: {
+      client: { status: 'active', badge: `GET / from ${clientIp}` },
+      lookup: { status: 'healthy', badge: 'prefix "/" → file_serve' },
+      rule: { status: allowed ? 'healthy' : 'error', badge: `${clientIp} ${allowed ? 'allowed' : 'denied'}` },
+      session: { status: allowed ? 'active' : 'busy', badge: allowed ? 'REQ_FILE_SERVE' : 'short-circuits to 403' },
+      file: { status: allowed ? 'active' : 'idle', badge: allowed ? `index.html · ${formatBytes(bodyBytes)}` : 'never opened' },
+      deny: { status: allowed ? 'idle' : 'error', badge: allowed ? 'not triggered' : `403 Forbidden · ${formatBytes(bodyBytes)}` },
+      out: { status: 'active', badge: `${res.status} ${res.reason} · ${formatBytes(wireBytes)}` },
+    },
+    edgeStates: {
+      'c-lookup': { status: 'flowing', tone: 'blue' },
+      'lookup-rule': { status: 'flowing', tone: 'blue' },
+      'rule-session': allowed ? { status: 'flowing', tone: 'green' } : { status: 'idle' },
+      'rule-deny': allowed ? { status: 'idle' } : { status: 'flowing', tone: 'red' },
+      'session-file': allowed ? { status: 'flowing', tone: 'green' } : { status: 'idle' },
+      'file-out': allowed ? { status: 'flowing', tone: 'green' } : { status: 'idle' },
+      'deny-out': allowed ? { status: 'idle' } : { status: 'flowing', tone: 'red' },
+      'out-client': allowed ? { status: 'flowing', tone: 'green' } : { status: 'flowing', tone: 'red' },
     },
   }
 }

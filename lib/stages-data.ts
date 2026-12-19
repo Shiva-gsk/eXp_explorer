@@ -1650,6 +1650,224 @@ if (lookup->dir_path != NULL) {
     },
   },
   {
+    id: 18,
+    phase: 2,
+    phaseLabel: 'Phase 2 · HTTP & Config',
+    title: 'IP Whitelist / Blacklist',
+    shortTitle: 'IP Access',
+    subtitle: 'ip_whitelist and ip_blacklist gate each route before any file or upstream is touched.',
+    description:
+      'Stage 18 adds ip_whitelist and ip_blacklist vectors to every route. parse_route() fills them from xps_config.json, and session_process_request() checks the client IP after xps_config_lookup() matches a route but before executing file_serve, redirect, or reverse_proxy. When both lists are present the whitelist wins: blacklisted addresses are removed from it, and only the remaining entries pass. A failed check short-circuits with 403 Forbidden and a short HTML error body — no file is opened and no upstream is contacted.',
+    bigIdea:
+      'Access control is a per-route gate that runs before any work: the blacklist subtracts from the whitelist, and a denied client gets 403 before the server touches disk or network.',
+    port: '8001',
+    docUrl: 'https://expserver.github.io/roadmap/phase-2/stage-18.html',
+    badge: 'CONFIG LAB',
+    concepts: [
+      'ip_whitelist',
+      'ip_blacklist',
+      'route-level access policy',
+      'whitelist precedence',
+      'HTTP 403 Forbidden',
+      'curl --interface',
+    ],
+    learnItems: [
+      'How parse_route() initializes ip_whitelist and ip_blacklist vectors from xps_config.json',
+      'How session_process_request() checks the client IP after lookup and before any route action',
+      'Why whitelist wins when both lists are configured: blacklist entries are removed from the whitelist',
+      'What changes with whitelist-only, blacklist-only, and no lists at all',
+      'Why a denied client gets 403 Forbidden with no file or upstream access',
+    ],
+    keyFiles: [
+      'src/config/xps_config.h',
+      'src/config/xps_config.c',
+      'src/core/xps_session.c',
+      'src/xps_config.json',
+    ],
+    nodes: [
+      {
+        id: 'client',
+        label: 'HTTP Client',
+        sublabel: 'curl --interface 127.0.0.x',
+        kind: 'client',
+        x: 82,
+        y: 212,
+        pos3d: [-3.8, 0.05, 0],
+        role: 'Connects to port 8001 from a chosen source address (for example curl --interface 127.0.0.2) and reads the HTTP response.',
+      },
+      {
+        id: 'lookup',
+        label: 'xps_config_lookup()',
+        sublabel: 'listener → Host → req_path',
+        kind: 'core',
+        x: 252,
+        y: 100,
+        pos3d: [-1.9, 1.35, -0.3],
+        structName: 'xps_config_lookup_t',
+        role: 'Matches the listener port, Host header, and longest req_path prefix, returning the route with its two IP vectors.',
+      },
+      {
+        id: 'rule',
+        label: 'ip_whitelist / ip_blacklist',
+        sublabel: 'route fields · vec of IPs',
+        kind: 'shield',
+        x: 252,
+        y: 326,
+        pos3d: [-1.9, -1.35, 0.4],
+        role: 'Two vectors of IP strings on the route. When both exist, blacklist entries are removed from the whitelist and only the remaining whitelist passes.',
+      },
+      {
+        id: 'session',
+        label: 'session_process_request()',
+        sublabel: 'checks policy first',
+        kind: 'session',
+        x: 462,
+        y: 100,
+        pos3d: [0.1, 1.35, -0.3],
+        structName: 'xps_session_t',
+        role: 'Runs the IP check after lookup succeeds. Allowed clients continue to file_serve, redirect, or reverse_proxy.',
+      },
+      {
+        id: 'file',
+        label: 'file_serve',
+        sublabel: 'public/index.html',
+        kind: 'file',
+        x: 652,
+        y: 100,
+        pos3d: [2.1, 1.35, -0.3],
+        role: 'Only reached when the client passes the policy: resolves and streams the configured file with 200 OK.',
+      },
+      {
+        id: 'deny',
+        label: 'HTTP 403 Forbidden',
+        sublabel: 'error body · short-circuit',
+        kind: 'server',
+        x: 652,
+        y: 326,
+        pos3d: [2.1, -1.35, 0.4],
+        role: 'Built by session_process_request() when the IP check fails. No file descriptor and no upstream socket are opened.',
+      },
+      {
+        id: 'out',
+        label: 'to_client_buff',
+        sublabel: 'serialized response',
+        kind: 'buffer',
+        x: 840,
+        y: 212,
+        pos3d: [3.9, 0.05, 0],
+        role: 'Queues either the 200 OK index.html response or the short 403 error page for client_sink to send().',
+      },
+    ],
+    edges: [
+      { id: 'c-lookup', from: 'client', to: 'lookup', label: 'GET / from client IP' },
+      { id: 'lookup-rule', from: 'lookup', to: 'rule', label: 'route matched → policy fields' },
+      { id: 'rule-session', from: 'rule', to: 'session', label: 'allowed' },
+      { id: 'rule-deny', from: 'rule', to: 'deny', label: 'denied → 403' },
+      { id: 'session-file', from: 'session', to: 'file', label: 'REQ_FILE_SERVE' },
+      { id: 'deny-out', from: 'deny', to: 'out', label: '403 error page' },
+      { id: 'file-out', from: 'file', to: 'out', label: '200 OK · index.html' },
+      { id: 'out-client', from: 'out', to: 'client', label: 'send()' },
+    ],
+    controls: [
+      {
+        id: 'rule',
+        label: 'Route IP lists',
+        description:
+          'Which vectors parse_route() populated. With both lists the blacklist subtracts from the whitelist.',
+        options: [
+          { value: 'both', label: 'Whitelist [.1, .2] + blacklist [.2]' },
+          { value: 'whitelist', label: 'Whitelist only [.1, .2]' },
+          { value: 'blacklist', label: 'Blacklist only [.2]' },
+          { value: 'none', label: 'No lists' },
+        ],
+        defaultValue: 'both',
+      },
+      {
+        id: 'clientIp',
+        label: 'Client source IP',
+        description:
+          'The address session_process_request() checks against the route lists. With curl, pick it using --interface.',
+        options: [
+          { value: '127.0.0.1', label: '127.0.0.1' },
+          { value: '127.0.0.2', label: '127.0.0.2' },
+          { value: '127.0.0.3', label: '127.0.0.3' },
+        ],
+        defaultValue: '127.0.0.1',
+      },
+    ],
+    presets: [
+      {
+        id: 'allow-both',
+        label: '127.0.0.1 allowed',
+        tone: 'good',
+        outcome: 'In whitelist, not blacklisted → 200 OK serves public/index.html',
+        values: { rule: 'both', clientIp: '127.0.0.1' },
+      },
+      {
+        id: 'deny-both',
+        label: '127.0.0.2 blacklisted',
+        tone: 'danger',
+        outcome: 'In both lists → blacklist removes it from whitelist → 403 Forbidden',
+        values: { rule: 'both', clientIp: '127.0.0.2' },
+      },
+      {
+        id: 'deny-outsider',
+        label: '127.0.0.3 outside whitelist',
+        tone: 'warn',
+        outcome: 'Whitelist only → 127.0.0.3 is not listed → 403 Forbidden',
+        values: { rule: 'whitelist', clientIp: '127.0.0.3' },
+      },
+      {
+        id: 'blacklist-only',
+        label: 'Blacklist only rejects .2',
+        tone: 'danger',
+        outcome: 'No whitelist → blacklist alone rejects 127.0.0.2 → 403 Forbidden',
+        values: { rule: 'blacklist', clientIp: '127.0.0.2' },
+      },
+      {
+        id: 'no-lists',
+        label: 'No lists at all',
+        tone: 'default',
+        outcome: 'Policy check skipped → every IP allowed → 200 OK',
+        values: { rule: 'none', clientIp: '127.0.0.3' },
+      },
+    ],
+    configLab: true,
+    legend: [
+      { label: 'request / lookup', tone: 'blue' },
+      { label: 'allowed', tone: 'green' },
+      { label: 'policy check', tone: 'amber' },
+      { label: '403 Forbidden', tone: 'red' },
+      { label: 'serialized response', tone: 'violet' },
+    ],
+    snippet: {
+      filename: 'src/config/xps_config.c · src/core/xps_session.c',
+      caption:
+        'parse_route() fills the two IP vectors; session_process_request() checks them after lookup and before dispatching the route action.',
+      code: `// xps_config.c — parse_route()
+vec_init(&(route->ip_whitelist));
+vec_init(&(route->ip_blacklist));
+// "ip_whitelist": ["127.0.0.1", "127.0.0.2"]
+// "ip_blacklist": ["127.0.0.2"]
+
+// xps_session.c — session_process_request()
+if (lookup->ip_whitelist->length > 0 || lookup->ip_blacklist->length > 0) {
+  if (!xps_ip_allowed(lookup, session->client_ip)) {
+    xps_http_res_t *res = xps_http_res_create(core, HTTP_FORBIDDEN);
+    xps_http_res_set_body(res, error_page(403));
+    queue_response(session, res);   // 403 before any file or upstream
+    return;
+  }
+}
+// whitelist wins: blacklist entries are removed from the whitelist first
+switch (lookup->type) {
+  case REQ_FILE_SERVE:    /* public/index.html */ break;
+  case REQ_REDIRECT:      /* 3xx + Location */ break;
+  case REQ_REVERSE_PROXY: /* upstream connect */ break;
+}`,
+    },
+  },
+  {
     id: 20,
     phase: 3,
     phaseLabel: 'Phase 3 · Security & Scaling',
