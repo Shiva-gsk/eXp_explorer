@@ -2477,6 +2477,141 @@ kbd {
   color: var(--violet);
 }
 
+.lab-editor-card {
+  position: relative;
+}
+
+.lab-editor-card.is-dragging {
+  border-color: var(--violet);
+  box-shadow: 0 0 0 2px var(--violet-soft);
+}
+
+.lab-upload-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.lab-upload-input {
+  display: none;
+}
+
+.lab-upload-button {
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  border: 1px solid var(--violet);
+  border-radius: 5px;
+  background: var(--violet-soft);
+  color: var(--violet);
+  font: 700 9.5px var(--font-geist-mono), monospace;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.lab-upload-button:hover {
+  background: var(--violet);
+  color: #fff;
+}
+
+.lab-upload-hint {
+  color: var(--text-dim);
+  font-size: 9px;
+  line-height: 1.4;
+}
+
+.lab-upload-chip {
+  flex: 1 1 100%;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border: 1px solid var(--good);
+  border-radius: 4px;
+  background: var(--good-soft);
+  color: var(--good);
+  font: 600 9px var(--font-geist-mono), monospace;
+}
+
+.lab-upload-chip.edited {
+  border-color: var(--warn);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.lab-upload-chip svg {
+  flex: 0 0 auto;
+}
+
+.lab-upload-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 700;
+}
+
+.lab-upload-state {
+  flex: 0 0 auto;
+  margin-left: auto;
+  font-weight: 500;
+  white-space: nowrap;
+  opacity: 0.85;
+}
+
+.lab-upload-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  margin: 0;
+  padding: 5px 7px;
+  border: 1px solid var(--bad);
+  border-radius: 5px;
+  background: var(--bad-soft);
+  color: var(--bad);
+  font-size: 10px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.lab-upload-error svg {
+  flex: 0 0 auto;
+  margin-top: 1px;
+}
+
+.lab-drop-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 14px;
+  border: 2px dashed var(--violet);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--violet);
+  text-align: center;
+  pointer-events: none;
+}
+
+.lab-drop-overlay span {
+  font: 700 12px var(--font-geist-mono), monospace;
+}
+
+.lab-drop-overlay small {
+  color: var(--text-muted);
+  font-size: 9.5px;
+  line-height: 1.4;
+}
+
 .lab-editor {
   width: 100%;
   min-height: 268px;

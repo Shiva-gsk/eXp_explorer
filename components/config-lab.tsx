@@ -6,6 +6,8 @@ import {
   useMemo,
   useRef,
   useState,
+  type ChangeEvent as ReactChangeEvent,
+  type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react'
 import {
@@ -20,6 +22,7 @@ import {
   RotateCcw,
   Send,
   Terminal,
+  Upload,
   Zap,
 } from 'lucide-react'
 import {
@@ -43,6 +46,8 @@ import { ConfigDiagram, type ConfigDiagramActivity } from './config-diagram'
 const AUTO_INTERVAL_MS = 900
 const AUTO_IPS = ['127.0.0.1', '127.0.0.2', '127.0.0.3'] as const
 const CURATED_PATHS = ['/index.html', '/docs/', '/empty/', '/large.txt', '/headers.h', '/photo.png', '/missing']
+const UPLOAD_STORAGE_KEY = 'xps-explorer-config-uploads'
+const MAX_UPLOAD_BYTES = 256 * 1024
 
 interface ConfigLabProps {
   stageId: number
@@ -65,10 +70,83 @@ interface LabEntry {
   auto: boolean
 }
 
+interface UploadedConfig {
+  name: string
+  size: number
+  text: string
+  at: number
+}
+
 interface AutoTarget {
   port: number
   host: string
   path: string
+}
+
+function readUploadRecord(stageId: number): UploadedConfig | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const raw = window.localStorage.getItem(UPLOAD_STORAGE_KEY)
+    if (!raw) return null
+    const map: unknown = JSON.parse(raw)
+    if (!map || typeof map !== 'object' || Array.isArray(map)) return null
+    const record = (map as Record<string, unknown>)[String(stageId)]
+    if (!record || typeof record !== 'object' || Array.isArray(record)) return null
+    const candidate = record as Record<string, unknown>
+    if (
+      typeof candidate.name !== 'string' ||
+      typeof candidate.size !== 'number' ||
+      typeof candidate.text !== 'string'
+    ) {
+      return null
+    }
+    return {
+      name: candidate.name,
+      size: candidate.size,
+      text: candidate.text,
+      at: typeof candidate.at === 'number' ? candidate.at : 0,
+    }
+  } catch {
+    return null
+  }
+}
+
+function writeUploadRecord(stageId: number, record: UploadedConfig | null): void {
+  if (typeof window === 'undefined') return
+  try {
+    const raw = window.localStorage.getItem(UPLOAD_STORAGE_KEY)
+    const map: Record<string, UploadedConfig> = {}
+    if (raw) {
+      const parsed: unknown = JSON.parse(raw)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+          if (!value || typeof value !== 'object' || Array.isArray(value)) continue
+          const entry = value as Record<string, unknown>
+          if (
+            typeof entry.name === 'string' &&
+            typeof entry.size === 'number' &&
+            typeof entry.text === 'string'
+          ) {
+            map[key] = {
+              name: entry.name,
+              size: entry.size,
+              text: entry.text,
+              at: typeof entry.at === 'number' ? entry.at : 0,
+            }
+          }
+        }
+      }
+    }
+    if (record) map[String(stageId)] = record
+    else delete map[String(stageId)]
+    window.localStorage.setItem(UPLOAD_STORAGE_KEY, JSON.stringify(map))
+  } catch {
+    // ignore quota / privacy-mode errors
+  }
+}
+
+function dragHasFiles(dataTransfer: DataTransfer): boolean {
+  return Array.from(dataTransfer.types ?? []).includes('Files')
 }
 
 function sampleHost(hostnames: string[]): string {
@@ -191,10 +269,25 @@ export function ConfigLab({ stageId, configText, onConfigTextChange }: ConfigLab
   const [current, setCurrent] = useState<LabEntry | null>(null)
   const [recent, setRecent] = useState<LabEntry[]>([])
   const [showRaw, setShowRaw] = useState(false)
+  const [uploaded, setUploaded] = useState<UploadedConfig | null>(null)
+  const [uploadError, setUploadError] = useState<string | null>(null)
+  const [dragOver, setDragOver] = useState(false)
 
   const nextIdRef = useRef(0)
   const autoCountRef = useRef(0)
   const autoTargetIndexRef = useRef(0)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const dragDepthRef = useRef(0)
+  const uploadSeqRef = useRef(0)
+
+  // Upload metadata lives in localStorage, so read it after mount only (SSR-safe).
+  useEffect(() => {
+    uploadSeqRef.current += 1
+    dragDepthRef.current = 0
+    setUploaded(readUploadRecord(stageId))
+    setUploadError(null)
+    setDragOver(false)
+  }, [stageId])
 
   // Fresh config text = a brand new runtime: clear the response viewer and counters.
   useEffect(() => {
@@ -352,6 +445,11 @@ export function ConfigLab({ stageId, configText, onConfigTextChange }: ConfigLab
 
   const loadPreset = useCallback(
     (text: string) => {
+      // Invalidate any in-flight file read and forget the previous upload badge.
+      uploadSeqRef.current += 1
+      setUploaded(null)
+      setUploadError(null)
+      writeUploadRecord(stageId, null)
       setAuto(false)
       onConfigTextChange(text)
       const nextParsed = parseXpsConfig(text)
@@ -363,6 +461,90 @@ export function ConfigLab({ stageId, configText, onConfigTextChange }: ConfigLab
     },
     [onConfigTextChange, stageId],
   )
+
+  const ingestUpload = useCallback(
+    (file: File) => {
+      const seq = uploadSeqRef.current + 1
+      uploadSeqRef.current = seq
+      const name = file.name || 'config.json'
+      if (file.size > MAX_UPLOAD_BYTES) {
+        setUploadError(
+          `"${name}" is ${formatBytes(file.size)} — the limit is ${formatBytes(MAX_UPLOAD_BYTES)}. The current config was kept.`,
+        )
+        return
+      }
+      if (file.size === 0) {
+        setUploadError(`"${name}" is empty. The current config was kept.`)
+        return
+      }
+      file
+        .text()
+        .then((raw) => {
+          // A newer upload/preset won the race while this file was being read.
+          if (uploadSeqRef.current !== seq) return
+          const text = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw
+          if (!text.trim()) {
+            setUploadError(`"${name}" contains no JSON text. The current config was kept.`)
+            return
+          }
+          setUploadError(null)
+          setAuto(false)
+          onConfigTextChange(text)
+          const nextParsed = parseXpsConfig(text)
+          const nextRuntime = nextParsed.ok && nextParsed.config ? buildRuntime(nextParsed.config) : null
+          const next = defaultComposer(stageId, nextRuntime)
+          setPortText(next.port)
+          setHost(next.host)
+          setPathInput(next.path)
+          const record: UploadedConfig = { name, size: file.size, text, at: Date.now() }
+          setUploaded(record)
+          writeUploadRecord(stageId, record)
+        })
+        .catch(() => {
+          if (uploadSeqRef.current !== seq) return
+          setUploadError(`Could not read "${name}". The current config was kept.`)
+        })
+    },
+    [onConfigTextChange, stageId],
+  )
+
+  const handleFileInputChange = (event: ReactChangeEvent<HTMLInputElement>) => {
+    const file = event.currentTarget.files?.[0]
+    // Reset so picking the same file again still fires a change event.
+    event.currentTarget.value = ''
+    if (file) ingestUpload(file)
+  }
+
+  const handleEditorDragEnter = (event: ReactDragEvent<HTMLDivElement>) => {
+    if (!dragHasFiles(event.dataTransfer)) return
+    event.preventDefault()
+    dragDepthRef.current += 1
+    setDragOver(true)
+  }
+
+  const handleEditorDragOver = (event: ReactDragEvent<HTMLDivElement>) => {
+    if (!dragHasFiles(event.dataTransfer)) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'copy'
+  }
+
+  const handleEditorDragLeave = () => {
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
+    if (dragDepthRef.current === 0) setDragOver(false)
+  }
+
+  const handleEditorDrop = (event: ReactDragEvent<HTMLDivElement>) => {
+    if (!dragHasFiles(event.dataTransfer)) return
+    event.preventDefault()
+    dragDepthRef.current = 0
+    setDragOver(false)
+    const file = event.dataTransfer.files?.[0]
+    if (!file) {
+      setUploadError('Drop a .json config file to load it. The current config was kept.')
+      return
+    }
+    ingestUpload(file)
+  }
 
   const handleEditorKeyDown = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key !== 'Tab') return
@@ -387,6 +569,7 @@ export function ConfigLab({ stageId, configText, onConfigTextChange }: ConfigLab
   const valid = parsed.ok && runtime !== null
   const firstError = errors[0]
   const stagePreset = XPS_CONFIG_PRESETS.find((preset) => preset.stage === stageId)
+  const uploadEdited = uploaded ? configText !== uploaded.text : false
 
   return (
     <section className="config-lab panel" aria-label="Live xps_config.json lab">
@@ -418,13 +601,20 @@ export function ConfigLab({ stageId, configText, onConfigTextChange }: ConfigLab
       </div>
 
       <p className="lab-hint">
-        Edit the JSON and the runtime rebuilds on every keystroke. The request composer below resolves against the
-        rebuilt runtime — the same listener → Host → longest req_path lookup the server runs. Auto-traffic cycles the
-        routes, client IPs, and encodings every {AUTO_INTERVAL_MS / 1000}s; every 5th request hits a missing path.
+        Upload or drop a local xps_config.json, or edit the JSON below — the runtime rebuilds on every keystroke. The
+        request composer resolves against the rebuilt runtime — the same listener → Host → longest req_path lookup the
+        server runs. Auto-traffic cycles the routes, client IPs, and encodings every {AUTO_INTERVAL_MS / 1000}s; every
+        5th request hits a missing path.
       </p>
 
       <div className="config-lab-grid">
-        <div className="lab-card lab-editor-card">
+        <div
+          className={`lab-card lab-editor-card ${dragOver ? 'is-dragging' : ''}`}
+          onDragEnter={handleEditorDragEnter}
+          onDragOver={handleEditorDragOver}
+          onDragLeave={handleEditorDragLeave}
+          onDrop={handleEditorDrop}
+        >
           <div className="lab-card-head">
             <code>xps_config.json</code>
             <div className="lab-preset-row" aria-label="Load a config preset">
@@ -451,6 +641,47 @@ export function ConfigLab({ stageId, configText, onConfigTextChange }: ConfigLab
               )}
             </div>
           </div>
+          <div className="lab-upload-row">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".json,application/json"
+              className="lab-upload-input"
+              onChange={handleFileInputChange}
+              tabIndex={-1}
+              aria-hidden="true"
+            />
+            <button
+              type="button"
+              className="lab-upload-button"
+              onClick={() => fileInputRef.current?.click()}
+              title="Read a local xps_config.json into the editor and rebuild the runtime"
+            >
+              <Upload size={11} aria-hidden="true" /> Upload config
+            </button>
+            <span className="lab-upload-hint">or drop a .json file here · max {formatBytes(MAX_UPLOAD_BYTES)}</span>
+            {uploaded && (
+              <span
+                className={`lab-upload-chip ${uploadEdited ? 'edited' : 'loaded'}`}
+                title={`${uploaded.name} · ${formatBytes(uploaded.size)} · ${uploadEdited ? 'edited in the editor since upload' : 'loaded from file'}`}
+              >
+                {uploadEdited ? (
+                  <AlertTriangle size={10} aria-hidden="true" />
+                ) : (
+                  <CheckCircle2 size={10} aria-hidden="true" />
+                )}
+                <span className="lab-upload-name">{uploaded.name}</span>
+                <span className="lab-upload-state">
+                  {formatBytes(uploaded.size)} · {uploadEdited ? 'edited in editor' : 'loaded'}
+                </span>
+              </span>
+            )}
+          </div>
+          {uploadError && (
+            <p className="lab-upload-error" role="alert">
+              <AlertTriangle size={11} aria-hidden="true" /> {uploadError}
+            </p>
+          )}
           <textarea
             className="lab-editor mono"
             value={configText}
@@ -488,6 +719,13 @@ export function ConfigLab({ stageId, configText, onConfigTextChange }: ConfigLab
                 <li key={`${issue.path}-${i}`}>{formatIssue(issue)}</li>
               ))}
             </ul>
+          )}
+          {dragOver && (
+            <div className="lab-drop-overlay" aria-hidden="true">
+              <Upload size={18} />
+              <span>Drop xps_config.json to load</span>
+              <small>Read locally in your browser — it only replaces the editor text.</small>
+            </div>
           )}
         </div>
 
