@@ -1868,6 +1868,263 @@ switch (lookup->type) {
     },
   },
   {
+    id: 19,
+    phase: 2,
+    phaseLabel: 'Phase 2 · HTTP & Config',
+    title: 'Gzip Compression',
+    shortTitle: 'Gzip',
+    subtitle: 'xps_gzip_t sits between xps_file and session->file_sink when all three gzip checks pass.',
+    description:
+      'Stage 19 adds the xps_gzip module. A route can enable gzip, choose a zlib level from 1 to 9, and extend the built-in gzip MIME list with its own gzip_mime_types. For each file_serve request session_process_request() ANDs three conditions — gzip_enable is true, the client sent Accept-Encoding: gzip, and the file MIME type is eligible — before it creates xps_gzip_t with xps_gzip_create(level). When created, the gzip object is spliced into the pipe chain: file->source → gzip->sink and gzip->source → session->file_sink. deflateInit2() uses 16 + MAX_WBITS for the gzip wrapper, deflate() streams chunks with Z_NO_FLUSH until Z_FINISH, and the response gains Content-Encoding: gzip while Content-Length is omitted. Any failing condition bypasses the gzip stage and streams the file raw.',
+    bigIdea:
+      'Compression is an optional stage in the pipe chain, not a special case in the file code: three conditions decide whether xps_gzip_t exists, and when it does deflate() shrinks the stream while headers change shape.',
+    port: '8001',
+    docUrl: 'https://expserver.github.io/roadmap/phase-2/stage-19.html',
+    badge: 'CONFIG LAB',
+    concepts: [
+      'xps_gzip_t',
+      'xps_gzip_create(level)',
+      'deflateInit2 / deflate / deflateEnd',
+      '16 + MAX_WBITS',
+      'gzip_enable · gzip_level · gzip_mime_types',
+      'Content-Encoding: gzip',
+      'transfer_buff',
+    ],
+    learnItems: [
+      'What xps_gzip_create(level) allocates: source pipe, sink pipe, z_stream, transfer buffer, and level',
+      'Why deflateInit2() passes 16 + MAX_WBITS — it wraps raw deflate in the gzip header and trailer',
+      'How the gzip pipe stage is chained between file->source and session->file_sink',
+      'The three ANDed conditions: gzip_enable, Accept-Encoding: gzip, and an eligible MIME type from defaults or gzip_mime_types',
+      'Why deflate() uses Z_NO_FLUSH while streaming and Z_FINISH on the final chunk',
+      'Why Content-Encoding: gzip is added while Content-Length is dropped',
+      'How levels 1, 6, and 9 trade CPU time for compressed size',
+    ],
+    keyFiles: [
+      'src/compression/xps_gzip.h',
+      'src/compression/xps_gzip.c',
+      'src/mime/xps_mime.c',
+      'src/core/xps_session.c',
+      'src/xps_config.json',
+    ],
+    nodes: [
+      {
+        id: 'client',
+        label: 'HTTP Client',
+        sublabel: 'curl --compressed / browser',
+        kind: 'client',
+        x: 82,
+        y: 212,
+        pos3d: [-3.8, 0.05, 0],
+        role: 'Sends Accept-Encoding to advertise gzip support and inflates a Content-Encoding: gzip body before rendering it.',
+      },
+      {
+        id: 'file',
+        label: 'xps_file',
+        sublabel: 'file->source pipe',
+        kind: 'file',
+        x: 258,
+        y: 100,
+        pos3d: [-1.9, 1.35, -0.3],
+        structName: 'xps_file_t',
+        role: 'Streams the requested file in chunks from its source pipe. Its MIME type feeds the gzip eligibility check.',
+      },
+      {
+        id: 'gzip',
+        label: 'xps_gzip_t',
+        sublabel: 'deflateInit2(level, 16+MAX_WBITS)',
+        kind: 'gzip',
+        x: 258,
+        y: 326,
+        pos3d: [-1.9, -1.35, 0.4],
+        structName: 'struct xps_gzip_s',
+        role: 'Created only when gzip_enable, Accept-Encoding: gzip, and MIME eligibility all hold. Receives file chunks on gzip->sink and emits compressed bytes from gzip->source.',
+      },
+      {
+        id: 'sink',
+        label: 'session->file_sink',
+        sublabel: 'pipe → to_client_buff',
+        kind: 'session',
+        x: 466,
+        y: 212,
+        pos3d: [0.2, 0.05, 0],
+        structName: 'xps_pipe_sink_t',
+        role: 'The session response sink. When gzip is active it receives gzip->source; when bypassed it receives file->source directly.',
+      },
+      {
+        id: 'headers',
+        label: 'xps_http_res_t',
+        sublabel: 'Content-Encoding / Content-Length',
+        kind: 'server',
+        x: 670,
+        y: 100,
+        pos3d: [2.4, 1.35, -0.3],
+        role: 'Response headers: compressed responses add Content-Encoding: gzip and omit Content-Length; plain responses keep Content-Length and add no Content-Encoding.',
+      },
+      {
+        id: 'out',
+        label: 'to_client_buff',
+        sublabel: 'wire bytes → send()',
+        kind: 'buffer',
+        x: 860,
+        y: 212,
+        pos3d: [3.8, 0.05, 0.1],
+        role: 'Queues the serialized response: either the compressed stream or the original file bytes.',
+      },
+    ],
+    edges: [
+      { id: 'c-file', from: 'client', to: 'file', label: 'GET /large.txt · Accept-Encoding' },
+      { id: 'file-gzip', from: 'file', to: 'gzip', label: 'file->source → gzip->sink' },
+      { id: 'gzip-sink', from: 'gzip', to: 'sink', label: 'deflate() → gzip->source' },
+      { id: 'file-sink', from: 'file', to: 'sink', label: 'bypass: file->source → file_sink', dashed: true },
+      { id: 'sink-headers', from: 'sink', to: 'headers', label: 'headers + body' },
+      { id: 'headers-out', from: 'headers', to: 'out', label: 'serialize' },
+      { id: 'out-client', from: 'out', to: 'client', label: 'send()' },
+    ],
+    controls: [
+      {
+        id: 'gzip',
+        label: 'gzip_enable',
+        description: 'Route flag that arms the gzip stage. With it false, xps_gzip_t is never created.',
+        options: [
+          { value: 'enabled', label: 'true — enabled' },
+          { value: 'disabled', label: 'false — disabled' },
+        ],
+        defaultValue: 'enabled',
+      },
+      {
+        id: 'encoding',
+        label: 'Client Accept-Encoding',
+        description: 'What the client advertises. gzip or * triggers compression; identity or a missing header skips it.',
+        options: [
+          { value: 'gzip', label: 'gzip, deflate' },
+          { value: 'identity', label: 'identity' },
+          { value: 'absent', label: '(header omitted)' },
+        ],
+        defaultValue: 'gzip',
+      },
+      {
+        id: 'file',
+        label: 'Requested file',
+        description:
+          'The fixture file to request. text/plain and text/html are built-in eligible MIME types; text/x-c is eligible only via the route gzip_mime_types; image/png is never eligible.',
+        options: [
+          { value: 'large.txt', label: '/large.txt · 1.00 MB · text/plain' },
+          { value: 'headers.h', label: '/headers.h · 18.0 KB · text/x-c (custom MIME)' },
+          { value: 'photo.png', label: '/photo.png · 64.0 KB · image/png' },
+          { value: 'index.html', label: '/index.html · 412 B · text/html' },
+        ],
+        defaultValue: 'large.txt',
+      },
+      {
+        id: 'level',
+        label: 'gzip_level',
+        description: 'zlib compression level passed to xps_gzip_create(). Higher levels search harder for matches.',
+        options: [
+          { value: '1', label: '1 — fastest, largest' },
+          { value: '6', label: '6 — zlib default' },
+          { value: '9', label: '9 — slowest, smallest' },
+        ],
+        defaultValue: '6',
+      },
+    ],
+    presets: [
+      {
+        id: 'compress-large',
+        label: 'Compress 1 MB text',
+        tone: 'good',
+        outcome: 'Level 6: 1.00 MB → about 21.5 KB, Content-Encoding: gzip, no Content-Length',
+        values: { gzip: 'enabled', encoding: 'gzip', file: 'large.txt', level: '6' },
+      },
+      {
+        id: 'custom-mime',
+        label: 'Custom MIME .h',
+        tone: 'good',
+        outcome: 'text/x-c passes only through gzip_mime_types → 18.0 KB → about 5.6 KB',
+        values: { gzip: 'enabled', encoding: 'gzip', file: 'headers.h', level: '6' },
+      },
+      {
+        id: 'png-not-eligible',
+        label: 'PNG not compressible',
+        tone: 'warn',
+        outcome: 'image/png is not in the gzip MIME list → xps_gzip_t never created, 64.0 KB raw',
+        values: { gzip: 'enabled', encoding: 'gzip', file: 'photo.png', level: '6' },
+      },
+      {
+        id: 'no-accept',
+        label: 'Client does not accept gzip',
+        tone: 'warn',
+        outcome: 'Accept-Encoding: identity → file streams raw with full Content-Length',
+        values: { gzip: 'enabled', encoding: 'identity', file: 'large.txt', level: '6' },
+      },
+      {
+        id: 'disabled',
+        label: 'gzip_enable false',
+        tone: 'danger',
+        outcome: 'Route disables gzip → level 6 never applies, 1.00 MB goes out uncompressed',
+        values: { gzip: 'disabled', encoding: 'gzip', file: 'large.txt', level: '6' },
+      },
+      {
+        id: 'level-1',
+        label: 'Level 1 — fastest',
+        tone: 'default',
+        outcome: 'Level 1: 1.00 MB → about 87 KB; compare with level 9 at about 14 KB',
+        values: { gzip: 'enabled', encoding: 'gzip', file: 'large.txt', level: '1' },
+      },
+      {
+        id: 'level-9',
+        label: 'Level 9 — smallest',
+        tone: 'default',
+        outcome: 'Level 9: 1.00 MB → about 14 KB, slowest deflate() search',
+        values: { gzip: 'enabled', encoding: 'gzip', file: 'large.txt', level: '9' },
+      },
+    ],
+    configLab: true,
+    legend: [
+      { label: 'request / file source', tone: 'blue' },
+      { label: 'gzip stage active', tone: 'green' },
+      { label: 'bypass / not created', tone: 'amber' },
+      { label: 'deflate stream', tone: 'violet' },
+      { label: 'response headers', tone: 'blue' },
+    ],
+    snippet: {
+      filename: 'src/compression/xps_gzip.c · src/core/xps_session.c',
+      caption:
+        'xps_gzip_create() wires a source/sink pipe around a z_stream; session_process_request() splices the stage in only when the three checks pass.',
+      code: `// xps_gzip.c — xps_gzip_create(int level)
+xps_gzip_t *gzip = calloc(1, sizeof(xps_gzip_t));
+gzip->source = xps_pipe_source_create();
+gzip->sink   = xps_pipe_sink_create();
+gzip->level  = level;
+deflateInit2(&gzip->stream, level, Z_DEFLATED,
+             16 + MAX_WBITS,          // gzip header + trailer wrapper
+             8, Z_DEFAULT_STRATEGY);
+
+// xps_gzip.c — xps_gzip_process(): stream chunks, never buffer the whole file
+do {
+  strm.next_out  = transfer_buff;
+  strm.avail_out = sizeof(transfer_buff);
+  deflate(&strm, last_chunk ? Z_FINISH : Z_NO_FLUSH);
+  xps_pipe_sink_write(gzip->sink_out, transfer_buff,
+                      sizeof(transfer_buff) - strm.avail_out);
+} while (strm.avail_in > 0);
+
+// xps_session.c — session_process_request()
+int compress = route->gzip_enable &&
+               client_accepts_gzip(accept_encoding) &&
+               xps_mime_gzip_ok(route, mime);   // defaults + gzip_mime_types
+if (compress) {
+  xps_gzip_t *gzip = xps_gzip_create(route->gzip_level);
+  xps_pipe_connect(file->source, gzip->sink);        // file -> gzip
+  xps_pipe_connect(gzip->source, session->file_sink); // gzip -> client
+  xps_http_set_header(&res->headers, "Content-Encoding", "gzip");
+  /* omit Content-Length: compressed size unknown until Z_FINISH */
+} else {
+  xps_pipe_connect(file->source, session->file_sink); // raw passthrough
+  xps_http_set_header(&res->headers, "Content-Length", size_buf);
+}`,
+    },
+  },
+  {
     id: 20,
     phase: 3,
     phaseLabel: 'Phase 3 · Security & Scaling',

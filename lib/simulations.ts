@@ -67,6 +67,8 @@ export function runSimulation(stage: StageMeta, settings: Record<string, string>
       return simStage17(s)
     case 18:
       return simStage18(s)
+    case 19:
+      return simStage19(s)
     case 20:
       return simStage20(s)
     default:
@@ -2699,6 +2701,352 @@ function simStage18(s: Record<string, string>): SimulationOutput {
       'file-out': allowed ? { status: 'flowing', tone: 'green' } : { status: 'idle' },
       'deny-out': allowed ? { status: 'idle' } : { status: 'flowing', tone: 'red' },
       'out-client': allowed ? { status: 'flowing', tone: 'green' } : { status: 'flowing', tone: 'red' },
+    },
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Stage 19 — Gzip (Phase 2)                                                 */
+/* -------------------------------------------------------------------------- */
+
+type GzipFileKey = 'large.txt' | 'headers.h' | 'photo.png' | 'index.html'
+type AcceptEncodingChoice = 'gzip' | 'identity' | 'absent'
+
+function simStage19(s: Record<string, string>): SimulationOutput {
+  const gzipEnabled = (s.gzip ?? 'enabled') !== 'disabled'
+  const rawEncoding = s.encoding ?? 'gzip'
+  const encoding: AcceptEncodingChoice =
+    rawEncoding === 'identity' || rawEncoding === 'absent' ? rawEncoding : 'gzip'
+  const rawFile = s.file ?? 'large.txt'
+  const fileKey: GzipFileKey =
+    rawFile === 'headers.h' || rawFile === 'photo.png' || rawFile === 'index.html' ? rawFile : 'large.txt'
+  const rawLevel = Number(s.level ?? '6')
+  const level = [1, 6, 9].includes(rawLevel) ? rawLevel : 6
+
+  const acceptHeader =
+    encoding === 'gzip' ? 'gzip, deflate' : encoding === 'identity' ? 'identity' : undefined
+  const path = `/${fileKey}`
+
+  const preset = parseXpsConfig(presetForStage(19).text)
+  const config = preset.config!
+  const routeConfig = config.servers[0].routes[0]
+  routeConfig.gzip_enable = gzipEnabled
+  routeConfig.gzip_level = level
+  const runtime = buildRuntime(config)
+  const route = runtime.servers[0].routes[0]
+
+  const entry = getVirtualEntry(`public/${fileKey}`)!
+  const mime = entry.mime ?? 'application/octet-stream'
+  const decision = decideGzip(route, mime, acceptHeader)
+  const res = resolveXpsRequest(
+    runtime,
+    { port: 8001, host: 'localhost', path, clientIp: '127.0.0.1', acceptEncoding: acceptHeader },
+    { directoryBrowsing: true },
+  )
+
+  const compress = res.gzip
+  const bodyBytes = res.bodyBytes
+  const wireBytes = res.wireBytes
+  const savedBytes = bodyBytes - wireBytes
+  const savedPct = bodyBytes > 0 ? Math.round((savedBytes / bodyBytes) * 100) : 0
+  const customMime = route.gzip_mime_types.includes(mime)
+  const acceptLabel = acceptHeader ?? '(header omitted)'
+
+  const whyNot = !gzipEnabled
+    ? 'gzip_enable is false on this route'
+    : !decision.accepted
+      ? encoding === 'absent'
+        ? 'the client sent no Accept-Encoding header'
+        : `the client sent Accept-Encoding: ${acceptHeader} (gzip not offered)`
+      : !decision.eligible
+        ? `MIME "${mime}" is not in the gzip MIME list (defaults${route.gzip_mime_types.length ? ` + [${route.gzip_mime_types.join(', ')}]` : ''})`
+        : decision.reason
+
+  const events: EventRow[] = []
+  const add = (event: Omit<EventRow, 'index'>) => addEvent(events, event)
+
+  const iReq = add({
+    time: '0.000s',
+    source: 'HTTP Client',
+    destination: 'xps_session',
+    kind: 'REQUEST',
+    detail: `GET /${fileKey} HTTP/1.1 · Host: localhost:8001 · Accept-Encoding: ${acceptLabel}`,
+    size: '—',
+    tone: 'blue',
+    activeNodes: ['client', 'file'],
+    activeEdges: ['c-file'],
+    seqFrom: 'client',
+    seqTo: 'file',
+    seqLabel: `GET /${fileKey}`,
+  })
+  const iOpen = add({
+    time: '0.004s',
+    source: 'xps_file_create()',
+    destination: 'xps_file (file->source)',
+    kind: 'FILE',
+    detail: `public/${fileKey} → ${mime}, ${formatBytes(entry.size)} · route gzip_enable=${gzipEnabled} · gzip_level=${level} · gzip_mime_types [${route.gzip_mime_types.join(', ') || '—'}]`,
+    size: formatBytes(bodyBytes),
+    tone: 'blue',
+    activeNodes: ['file'],
+    activeEdges: [],
+  })
+  const iCheck = add({
+    time: '0.006s',
+    source: 'session_process_request()',
+    destination: compress ? 'xps_gzip_create()' : 'session->file_sink',
+    kind: 'GZIP_CHECK',
+    detail: `compress = ${compress} — ${decision.reason} · gzip_enable=${gzipEnabled} · accepted=${decision.accepted} (Accept-Encoding: ${acceptLabel}) · eligible=${decision.eligible} (${mime}${customMime ? ' via gzip_mime_types' : route.gzip_mime_types.length ? '' : ' · defaults only'})`,
+    size: '—',
+    tone: compress ? 'green' : 'amber',
+    activeNodes: compress ? ['file', 'gzip'] : ['file', 'sink'],
+    activeEdges: compress ? ['file-gzip'] : ['file-sink'],
+    seqFrom: 'file',
+    seqTo: compress ? 'gzip' : 'sink',
+    seqLabel: compress ? `xps_gzip_create(${level})` : 'bypass',
+  })
+  const iData = compress
+    ? add({
+        time: '0.008s',
+        source: 'xps_gzip_t',
+        destination: 'session->file_sink',
+        kind: 'DEFLATE',
+        detail: `deflateInit2(level=${level}, Z_DEFLATED, 16+MAX_WBITS, 8, Z_DEFAULT_STRATEGY) · streaming deflate(Z_NO_FLUSH → Z_FINISH): ${formatBytes(bodyBytes)} → ${formatBytes(wireBytes)} (${savedPct}% smaller, includes 18 B gzip header/trailer)`,
+        size: formatBytes(wireBytes),
+        tone: 'violet',
+        activeNodes: ['gzip', 'sink'],
+        activeEdges: ['gzip-sink'],
+        seqFrom: 'gzip',
+        seqTo: 'sink',
+        seqLabel: `deflate → ${formatBytes(wireBytes)}`,
+      })
+    : add({
+        time: '0.008s',
+        source: 'xps_file (file->source)',
+        destination: 'session->file_sink',
+        kind: 'BYPASS',
+        detail: `no xps_gzip_t is created — file->source chains straight to session->file_sink; all ${formatBytes(bodyBytes)} of ${fileKey} (${mime}) forwarded uncompressed`,
+        size: formatBytes(bodyBytes),
+        tone: 'amber',
+        activeNodes: ['file', 'sink'],
+        activeEdges: ['file-sink'],
+        seqFrom: 'file',
+        seqTo: 'sink',
+        seqLabel: 'passthrough',
+      })
+  const iHeaders = add({
+    time: '0.010s',
+    source: 'session_process_request()',
+    destination: 'xps_http_res_t',
+    kind: 'HEADERS',
+    detail: compress
+      ? `HTTP/1.1 200 OK · Content-Type: ${mime} · Content-Encoding: gzip added · Content-Length omitted (compressed size unknown while streaming)`
+      : `HTTP/1.1 200 OK · Content-Type: ${mime} · Content-Length: ${bodyBytes} · no Content-Encoding header`,
+    size: '—',
+    tone: compress ? 'green' : 'amber',
+    activeNodes: ['sink', 'headers'],
+    activeEdges: ['sink-headers'],
+    seqFrom: 'sink',
+    seqTo: 'headers',
+    seqLabel: compress ? 'Content-Encoding: gzip' : 'Content-Length set',
+  })
+  const iOut = add({
+    time: '0.012s',
+    source: 'xps_http_res_serialize()',
+    destination: 'to_client_buff',
+    kind: 'RESPONSE',
+    detail: `response_line + ${res.headers.length} headers + ${compress ? `${formatBytes(wireBytes)} of gzip stream` : `${formatBytes(bodyBytes)} body`} → ${formatBytes(wireBytes)} queued for client_sink`,
+    size: formatBytes(wireBytes),
+    tone: 'violet',
+    activeNodes: ['headers', 'out'],
+    activeEdges: ['headers-out'],
+    seqFrom: 'headers',
+    seqTo: 'out',
+    seqLabel: `${res.status} ${res.reason}`,
+  })
+  const iSend = add({
+    time: '0.014s',
+    source: 'client_sink',
+    destination: 'HTTP Client',
+    kind: 'SEND',
+    detail: compress
+      ? `send() writes ${formatBytes(wireBytes)} with Content-Encoding: gzip; the client (curl --compressed / browser) inflates it back to the original ${formatBytes(bodyBytes)} of ${fileKey}`
+      : `send() writes ${formatBytes(wireBytes)} uncompressed; the client renders ${fileKey} (${mime}) directly — no inflation needed`,
+    size: formatBytes(wireBytes),
+    tone: compress ? 'green' : 'amber',
+    activeNodes: ['out', 'client'],
+    activeEdges: ['out-client'],
+    seqFrom: 'out',
+    seqTo: 'client',
+    seqLabel: compress ? 'gzip stream' : 'plain bytes',
+  })
+
+  const levelNote =
+    level === 1
+      ? 'Level 1 spends the least CPU: deflate() matches quickly, so the stream is the largest of the three.'
+      : level === 9
+        ? 'Level 9 searches hardest for matches: slowest to produce, smallest stream. zlib default is 6.'
+        : 'Level 6 is the zlib default: a balanced search between speed and size.'
+
+  const steps: GuidedStep[] = [
+    {
+      id: 's19-1',
+      shortLabel: 'Request',
+      badge: 'REQUEST',
+      badgeTone: 'blue',
+      title: `Client requests /${fileKey} with Accept-Encoding: ${acceptLabel}`,
+      body: `GET /${fileKey} arrives on port 8001. The route "/" is file_serve over ../public/. The client advertises which encodings it can decode: ${acceptHeader ? `"${acceptHeader}"` : 'none at all'}.`,
+      eventIndex: iReq,
+    },
+    {
+      id: 's19-2',
+      shortLabel: 'Open file',
+      badge: 'FILE',
+      badgeTone: 'blue',
+      title: `xps_file opens public/${fileKey} (${mime}, ${formatBytes(entry.size)})`,
+      body: `The file is ${formatBytes(bodyBytes)} on disk and resolves to MIME ${mime}${customMime ? ' — only eligible because the route lists it in gzip_mime_types; the built-in default list has no text/x-c entry' : ''}. The route block also carries gzip_enable=${gzipEnabled} and gzip_level=${level}.`,
+      eventIndex: iOpen,
+    },
+    {
+      id: 's19-3',
+      shortLabel: 'Decision',
+      badge: 'GZIP?',
+      badgeTone: compress ? 'green' : 'amber',
+      title: compress ? 'All three conditions hold → create xps_gzip_t' : `No xps_gzip_t — ${whyNot}`,
+      body: compress
+        ? `Compression is the AND of three checks: gzip_enable is true, Accept-Encoding offers gzip, and ${mime} is an eligible MIME type${customMime ? ' (matched through the route\'s custom gzip_mime_types)' : ' (built-in default list)'}. session_process_request() therefore allocates xps_gzip_t with xps_gzip_create(${level}).`
+        : `Compression is the AND of three checks: gzip_enable, client Accept-Encoding: gzip, and an eligible MIME type. Here it fails because ${whyNot}, so session_process_request() never calls xps_gzip_create() and wires file->source straight into session->file_sink.`,
+      eventIndex: iCheck,
+      callout: 'Change any one of the three inputs in the controls above — the decision flips live.',
+    },
+    {
+      id: 's19-4',
+      shortLabel: compress ? 'Deflate' : 'Passthrough',
+      badge: compress ? 'DEFLATE' : 'BYPASS',
+      badgeTone: compress ? 'violet' : 'amber',
+      title: compress
+        ? `deflate() compresses ${formatBytes(bodyBytes)} → ${formatBytes(wireBytes)} at level ${level}`
+        : `${formatBytes(bodyBytes)} forwarded unchanged`,
+      body: compress
+        ? `xps_gzip_create() calls deflateInit2(&strm, ${level}, Z_DEFLATED, 16 + MAX_WBITS, 8, Z_DEFAULT_STRATEGY) — 16 + MAX_WBITS selects the gzip wrapper. As the source pipe produces chunks, xps_gzip_t runs deflate(Z_NO_FLUSH) into transfer_buff and only sends Z_FINISH at the end. ${levelNote} The ${formatBytes(wireBytes)} wire size includes an 18-byte gzip header/trailer and is an estimate of the compressed stream.`
+        : `Because the decision is false, the file pipe skips the gzip stage entirely: xps_file's source pipe feeds session->file_sink directly. All ${formatBytes(bodyBytes)} are streamed as-is — no deflateInit2(), no transfer_buff copies, no 18 B gzip overhead.`,
+      eventIndex: iData,
+    },
+    {
+      id: 's19-5',
+      shortLabel: 'Headers',
+      badge: 'HEADERS',
+      badgeTone: compress ? 'green' : 'amber',
+      title: compress
+        ? 'Content-Encoding: gzip is added; Content-Length is dropped'
+        : `Content-Length: ${bodyBytes}; no Content-Encoding`,
+      body: compress
+        ? 'A compressed stream cannot advertise the final byte count before deflate() finishes, so session_process_request() adds Content-Encoding: gzip and omits Content-Length. Content-Type still describes the original resource. The client now knows it must inflate the body.'
+        : `The body length is known up front (${bodyBytes} B), so the response carries Content-Length: ${bodyBytes} and no Content-Encoding header. Content-Type stays ${mime}.`,
+      eventIndex: iHeaders,
+    },
+    {
+      id: 's19-6',
+      shortLabel: 'Send',
+      badge: 'SEND',
+      badgeTone: 'green',
+      title: compress
+        ? `Client receives ${formatBytes(wireBytes)} and inflates it back to ${formatBytes(bodyBytes)}`
+        : `Client receives ${formatBytes(wireBytes)} of plain ${mime}`,
+      body: compress
+        ? `client_sink writes ${formatBytes(wireBytes)} to the socket. curl --compressed or the browser reads Content-Encoding: gzip and inflates the stream back to ${formatBytes(bodyBytes)} before rendering; the Network tab shows transfer size ${formatBytes(wireBytes)} vs resource size ${formatBytes(bodyBytes)}.`
+        : `client_sink writes ${formatBytes(wireBytes)} of plain bytes. Nothing needs inflating. Switch the file to large.txt with Accept-Encoding: gzip to see the wire size drop from 1.00 MB to about 21.5 KB at level 6.`,
+      eventIndex: iSend,
+    },
+  ]
+
+  const shortDecision = compress
+    ? `gzip level ${level}`
+    : !gzipEnabled
+      ? 'gzip_enable false'
+      : !decision.accepted
+        ? 'Accept-Encoding lacks gzip'
+        : `${mime} not eligible`
+
+  return {
+    impactTitle: compress
+      ? `${fileKey}: ${formatBytes(bodyBytes)} → ${formatBytes(wireBytes)} on the wire with gzip level ${level}`
+      : `${fileKey} stays ${formatBytes(bodyBytes)} — ${shortDecision}`,
+    impactSummary: compress
+      ? `gzip_enable=true, the client sent Accept-Encoding: ${acceptHeader}, and ${mime} is eligible${customMime ? ' via the custom gzip_mime_types list' : ''}. session_process_request() creates xps_gzip_t with level ${level} and chains file->source → gzip->sink, gzip->source → session->file_sink. deflate() shrinks ${formatBytes(bodyBytes)} to an estimated ${formatBytes(wireBytes)} (${savedPct}% saved), and the headers carry Content-Encoding: gzip with no Content-Length.`
+      : `The gzip decision is false because ${whyNot}. No xps_gzip_t is created: xps_file's source pipe goes straight to session->file_sink, ${formatBytes(bodyBytes)} leaves ${mime} unchanged on the wire, and the response keeps Content-Length: ${bodyBytes} with no Content-Encoding header.`,
+    impactTone: compress ? 'green' : 'amber',
+    metrics: [
+      {
+        id: 'gzip',
+        label: 'GZIP STAGE',
+        value: compress ? `ACTIVE · L${level}` : 'BYPASSED',
+        sub: decision.reason,
+        tone: compress ? 'green' : 'amber',
+        provenance: 'derived',
+        provenanceNote: 'decideGzip(): gzip_enable AND client accepts gzip AND MIME eligible.',
+      },
+      {
+        id: 'mime',
+        label: 'MIME TYPE',
+        value: mime,
+        sub: decision.eligible
+          ? customMime
+            ? 'eligible via custom gzip_mime_types'
+            : 'eligible via default gzip MIME list'
+          : 'not in the gzip MIME list',
+        tone: decision.eligible ? 'blue' : 'amber',
+        provenance: 'model',
+        provenanceNote: `${fileKey} maps to ${mime}; route gzip_mime_types [${route.gzip_mime_types.join(', ') || '—'}].`,
+      },
+      {
+        id: 'wire',
+        label: 'WIRE BYTES',
+        value: formatBytes(wireBytes),
+        sub: compress
+          ? `${formatBytes(bodyBytes)} → ${formatBytes(wireBytes)} · ${savedPct}% smaller`
+          : `same as body (${formatBytes(bodyBytes)})`,
+        tone: compress ? 'green' : 'blue',
+        provenance: 'derived',
+        provenanceNote: compress
+          ? 'estimateGzipBytes(bodyBytes, mime, level) with an 18 B gzip header/trailer.'
+          : 'Body length of the requested virtual file.',
+      },
+      {
+        id: 'encoding',
+        label: 'CONTENT-ENCODING',
+        value: compress ? 'gzip' : '—',
+        sub: compress ? `level ${level} · no Content-Length` : `Content-Length: ${bodyBytes}`,
+        tone: compress ? 'violet' : 'amber',
+        provenance: 'simulated',
+        provenanceNote: compress
+          ? 'Header added by session_process_request(); Content-Length omitted while streaming.'
+          : 'No Content-Encoding header; Content-Length is the exact file size.',
+      },
+    ],
+    events,
+    steps,
+    nodeStates: {
+      client: { status: 'active', badge: `GET /${fileKey} · AE: ${acceptLabel}` },
+      file: { status: 'active', badge: `${fileKey} · ${formatBytes(bodyBytes)}` },
+      gzip: { status: compress ? 'busy' : 'idle', badge: compress ? `level ${level} · ${formatBytes(wireBytes)}` : 'not created' },
+      sink: {
+        status: 'active',
+        badge: compress ? `${formatBytes(wireBytes)} gzip stream` : `${formatBytes(bodyBytes)} passthrough`,
+      },
+      headers: {
+        status: 'healthy',
+        badge: compress ? 'Content-Encoding: gzip' : `Content-Length: ${bodyBytes}`,
+      },
+      out: { status: 'active', badge: formatBytes(wireBytes) },
+    },
+    edgeStates: {
+      'c-file': { status: 'flowing', tone: 'blue' },
+      'file-gzip': compress ? { status: 'flowing', tone: 'violet' } : { status: 'idle' },
+      'gzip-sink': compress ? { status: 'flowing', tone: 'green' } : { status: 'idle' },
+      'file-sink': compress ? { status: 'idle' } : { status: 'flowing', tone: 'amber' },
+      'sink-headers': { status: 'flowing', tone: 'green' },
+      'headers-out': { status: 'flowing', tone: 'violet' },
+      'out-client': { status: 'flowing', tone: 'green' },
     },
   }
 }
