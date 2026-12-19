@@ -12,6 +12,7 @@ import {
   isIpAllowed,
   listVirtualDirectory,
   parseXpsConfig,
+  reasonPhrase,
   resolveXpsRequest,
   type XpsRequestInput,
   type XpsResolvedResponse,
@@ -53,6 +54,8 @@ export function runSimulation(stage: StageMeta, settings: Record<string, string>
       return simStage12(s)
     case 13:
       return simStage13(s)
+    case 15:
+      return simStage15(s)
     case 20:
       return simStage20(s)
     default:
@@ -1023,6 +1026,314 @@ function simStage1(s: Record<string, string>): SimulationOutput {
       'loop-conn': { status: 'flowing', tone: 'green' },
       'conn-buf': { status: 'flowing', tone: 'amber' },
       'conn-client': { status: 'flowing', tone: 'violet' },
+    },
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Stage 15 — HTTP Response (Phase 2)                                        */
+/* -------------------------------------------------------------------------- */
+
+function simStage15(s: Record<string, string>): SimulationOutput {
+  const parsedStatus = Number(s.status ?? '200')
+  const status = [200, 400, 403, 404].includes(parsedStatus) ? parsedStatus : 200
+  const reason = reasonPhrase(status)
+  const responseLine = `HTTP/1.1 ${status} ${reason}`
+  const contentType = 'text/html'
+
+  const indexBody = getVirtualEntry('public/index.html')?.body ?? ''
+  let body: string
+  if (status === 200) {
+    body = indexBody
+  } else if (status === 400) {
+    body =
+      '<!doctype html><html><body><h1>400 Bad Request</h1><p>xps_http_req_parse() returned NULL — malformed request line, headers, or URL.</p></body></html>'
+  } else if (status === 403) {
+    body =
+      '<!doctype html><html><body><h1>403 Forbidden</h1><p>xps_file_create() returned E_PERMISSION — path outside public/ or S_IROTH missing.</p></body></html>'
+  } else {
+    body =
+      '<!doctype html><html><body><h1>404 Not Found</h1><p>E_NOTFOUND — resource or index file is missing from public/.</p></body></html>'
+  }
+
+  const headers: Array<[string, string]> = [
+    ['Date', 'Sat, 19 Dec 2026 00:00:00 GMT'],
+    ['Server', 'eXpServer'],
+    ['Access-Control-Allow-Origin', '*'],
+    ['Content-Type', contentType],
+    ['Content-Length', String(body.length)],
+  ]
+  const headersText = headers.map(([k, v]) => `${k}: ${v}`).join('\r\n')
+  const serializedLen = responseLine.length + 2 + headersText.length + 2 + body.length
+  const errorPath = status !== 200
+  const statusTone: 'green' | 'amber' | 'red' = status === 200 ? 'green' : status === 403 ? 'red' : 'amber'
+  const createTone: 'green' | 'amber' = status === 200 ? 'green' : 'amber'
+
+  const requestDetail =
+    status === 200
+      ? 'GET /index.html HTTP/1.1 · Host: localhost:8001'
+      : status === 400
+        ? 'Malformed HTTP request → xps_http_req_parse() returned NULL'
+        : status === 403
+          ? 'GET /../etc/passwd HTTP/1.1 · path escapes public/'
+          : 'GET /missing.html HTTP/1.1 · no such file in public/'
+  const requestSize = status === 400 ? '—' : status === 200 ? '82 B' : '84 B'
+
+  const bodyDetail =
+    status === 200
+      ? `xps_http_set_body(http_res, xps_file("public/index.html")) → Content-Type: ${contentType} · Content-Length: ${body.length}`
+      : status === 400
+        ? `xps_http_req_parse() == NULL → error page set as body · Content-Type: ${contentType} · Content-Length: ${body.length}`
+        : status === 403
+          ? `E_PERMISSION from xps_file_create() → error page set as body · Content-Type: ${contentType} · Content-Length: ${body.length}`
+          : `E_NOTFOUND / index missing → error page set as body · Content-Type: ${contentType} · Content-Length: ${body.length}`
+
+  const events: EventRow[] = []
+  const add = (event: Omit<EventRow, 'index'>) => addEvent(events, event)
+
+  const iReq = add({
+    time: '0.000s',
+    source: 'HTTP Client',
+    destination: 'session_process_request()',
+    kind: 'REQUEST',
+    detail: requestDetail,
+    size: requestSize,
+    tone: 'blue',
+    activeNodes: ['client', 'session'],
+    activeEdges: ['c-session'],
+    seqFrom: 'client',
+    seqTo: 'session',
+    seqLabel: status === 200 ? 'GET /index.html' : status === 400 ? 'malformed request' : status === 403 ? 'GET /../etc/passwd' : 'GET /missing.html',
+  })
+  const iCreate = add({
+    time: '0.004s',
+    source: 'session_process_request()',
+    destination: 'xps_http_res_create()',
+    kind: 'CREATE',
+    detail: `xps_http_res_create(core, ${status}) → response_line = "${responseLine}"`,
+    size: '—',
+    tone: createTone,
+    activeNodes: ['session', 'res'],
+    activeEdges: ['session-res'],
+    seqFrom: 'session',
+    seqTo: 'res',
+    seqLabel: `create(${status})`,
+  })
+  const iHeaders = add({
+    time: '0.005s',
+    source: 'xps_http_res_create()',
+    destination: 'headers vec_void_t',
+    kind: 'HEADER',
+    detail: 'xps_http_set_header(): Date: <now> · Server: eXpServer · Access-Control-Allow-Origin: *',
+    size: '—',
+    tone: 'blue',
+    activeNodes: ['res', 'headers'],
+    activeEdges: ['res-headers'],
+    seqFrom: 'res',
+    seqTo: 'headers',
+    seqLabel: 'Date · Server · CORS',
+  })
+  const iBody = add({
+    time: '0.007s',
+    source: 'session_process_request()',
+    destination: 'xps_http_res_t',
+    kind: 'BODY',
+    detail: bodyDetail,
+    size: formatBytes(body.length),
+    tone: errorPath ? 'amber' : 'blue',
+    activeNodes: ['session', 'res', 'headers'],
+    activeEdges: ['session-res', 'res-headers'],
+    seqFrom: 'session',
+    seqTo: 'res',
+    seqLabel: `body + Content-Length`,
+  })
+  const iSerialize = add({
+    time: '0.009s',
+    source: 'xps_http_res_serialize()',
+    destination: 'xps_buffer_t',
+    kind: 'SERIALIZE',
+    detail: `final_len = response_line (${responseLine.length}) + CRLF + ${headers.length} headers (${headersText.length}) + CRLF + body (${body.length}) = ${serializedLen} B`,
+    size: formatBytes(serializedLen),
+    tone: 'violet',
+    activeNodes: ['res', 'headers', 'serialize'],
+    activeEdges: ['res-ser', 'headers-ser'],
+    seqFrom: 'res',
+    seqTo: 'serialize',
+    seqLabel: 'serialize()',
+  })
+  const iQueue = add({
+    time: '0.011s',
+    source: 'xps_http_res_serialize()',
+    destination: 'session->to_client_buff',
+    kind: 'BUFFER',
+    detail: `one buffer with ${headers.length} headers and a ${formatBytes(body.length)} body queued; xps_http_res_destroy() frees the response object`,
+    size: formatBytes(serializedLen),
+    tone: 'amber',
+    activeNodes: ['serialize', 'out'],
+    activeEdges: ['ser-out'],
+    seqFrom: 'serialize',
+    seqTo: 'out',
+    seqLabel: 'to_client_buff',
+  })
+  const iSend = add({
+    time: '0.013s',
+    source: 'client_sink',
+    destination: 'HTTP Client',
+    kind: 'SEND',
+    detail: `send() writes "${responseLine}" + headers + body · ${formatBytes(serializedLen)} in one stream`,
+    size: formatBytes(serializedLen),
+    tone: 'green',
+    activeNodes: ['out', 'client'],
+    activeEdges: ['out-client'],
+    seqFrom: 'out',
+    seqTo: 'client',
+    seqLabel: `${status} ${reason}`,
+  })
+
+  const requestStepBody =
+    status === 200
+      ? 'GET /index.html arrives on port 8001. The request parsed cleanly, so session_process_request() resolves public/index.html and prepares a 200 OK response.'
+      : status === 400
+        ? 'The request failed to parse (bad request line, invalid URL, or malformed header), so http_req is NULL. session_process_request() still has to answer with a valid HTTP message: 400 Bad Request.'
+        : status === 403
+          ? 'The request parsed, but xps_file_create() returned E_PERMISSION — the resolved path escaped public/ or the file lacks S_IROTH. The session answers with 403 Forbidden.'
+          : 'The request parsed, but the file (or an index file in the requested directory) was not found: E_NOTFOUND. The session answers with 404 Not Found.'
+
+  const steps: GuidedStep[] = [
+    {
+      id: 's15-1',
+      shortLabel: 'Request',
+      badge: 'REQUEST',
+      badgeTone: 'blue',
+      title: 'Request reaches session_process_request()',
+      body: requestStepBody,
+      eventIndex: iReq,
+    },
+    {
+      id: 's15-2',
+      shortLabel: 'Create',
+      badge: 'CREATE',
+      badgeTone: status === 200 ? 'green' : 'amber',
+      title: `xps_http_res_create(core, ${status})`,
+      body: `The constructor allocates xps_http_res_t and writes "${responseLine}" into response_line[70]. The protocol version is always HTTP/1.1, followed by the numeric status and its standard reason phrase.`,
+      eventIndex: iCreate,
+    },
+    {
+      id: 's15-3',
+      shortLabel: 'Headers',
+      badge: 'HEADERS',
+      badgeTone: 'blue',
+      title: 'Three default headers are added',
+      body: 'xps_http_set_header() appends Date (the current time formatted for HTTP), Server ("eXpServer"), and Access-Control-Allow-Origin ("*") to the headers vector. Each one is a heap-allocated key/value pair.',
+      eventIndex: iHeaders,
+    },
+    {
+      id: 's15-4',
+      shortLabel: 'Body',
+      badge: 'BODY',
+      badgeTone: 'blue',
+      title: errorPath ? 'An HTML error body and its entity headers are attached' : 'Body and entity headers are attached',
+      body: errorPath
+        ? `No file is streamed. session_process_request() sets a short ${contentType} error page (${body.length} B) as the body, then adds Content-Type and Content-Length: ${body.length} so the client knows exactly how many bytes follow.`
+        : `xps_http_set_body() stores public/index.html (${body.length} B, ${contentType}). session_process_request() then adds Content-Type and Content-Length: ${body.length} so the client knows exactly how many bytes follow.`,
+      eventIndex: iBody,
+    },
+    {
+      id: 's15-5',
+      shortLabel: 'Serialize',
+      badge: 'SERIALIZE',
+      badgeTone: 'violet',
+      title: 'xps_http_res_serialize() flattens the response',
+      body: `xps_http_serialize_headers() renders each header as "Key: Value\\r\\n". The serializer allocates exactly ${formatBytes(serializedLen)} and copies the response line, CRLF, headers, CRLF, and body in order — no sprintf guesswork on the wire.`,
+      eventIndex: iSerialize,
+    },
+    {
+      id: 's15-6',
+      shortLabel: 'Send',
+      badge: 'to_client_buff',
+      badgeTone: 'green',
+      title: 'One buffer moves to to_client_buff and is sent',
+      body: `The serialized buffer is queued in session->to_client_buff; client_sink writes it with send() and the session destroys the response object. The client reads ${formatBytes(serializedLen)} and renders ${status} ${reason}.`,
+      eventIndex: iSend,
+    },
+  ]
+
+  const bodySub =
+    status === 200
+      ? 'public/index.html · text/html'
+      : status === 400
+        ? 'error page · bad request'
+        : status === 403
+          ? 'error page · E_PERMISSION'
+          : 'error page · E_NOTFOUND'
+
+  return {
+    impactTitle:
+      status === 200
+        ? 'Structured response: line + 5 headers + body → one buffer'
+        : `${status} ${reason} serialized just like a 200 — errors are HTTP messages too`,
+    impactSummary:
+      status === 200
+        ? `xps_http_res_create(core, 200) writes "HTTP/1.1 200 OK" and the three default headers. The session sets the public/index.html body plus Content-Type and Content-Length, and xps_http_res_serialize() packs all ${formatBytes(serializedLen)} into to_client_buff.`
+        : `Even on ${status} ${reason}, session_process_request() builds a real xps_http_res_t: "${responseLine}" with the default Date, Server, and CORS headers, a ${contentType} error page (${body.length} B), Content-Length, and a single serialized buffer of ${formatBytes(serializedLen)}.`,
+    impactTone: status === 200 ? 'green' : status === 403 ? 'red' : 'amber',
+    metrics: [
+      {
+        id: 'status',
+        label: 'RESPONSE LINE',
+        value: `${status} ${reason}`,
+        sub: 'HTTP/1.1',
+        tone: statusTone,
+        provenance: 'simulated',
+        provenanceNote: 'Response line produced by xps_http_res_create(core, code).',
+      },
+      {
+        id: 'headers',
+        label: 'HEADERS',
+        value: String(headers.length),
+        unit: 'headers',
+        sub: '3 default + Content-Type + Content-Length',
+        tone: 'blue',
+        provenance: 'model',
+        provenanceNote: 'Default headers set in xps_http_res_create(); entity headers added in session_process_request().',
+      },
+      {
+        id: 'body',
+        label: 'BODY',
+        value: formatBytes(body.length),
+        sub: bodySub,
+        tone: errorPath ? 'amber' : 'blue',
+        provenance: 'simulated',
+        provenanceNote: status === 200 ? 'Body length of the public/index.html fixture.' : 'Length of the illustrative error page set as the response body.',
+      },
+      {
+        id: 'serialized',
+        label: 'SERIALIZED BUFFER',
+        value: formatBytes(serializedLen),
+        sub: 'queued in to_client_buff',
+        tone: 'violet',
+        provenance: 'derived',
+        provenanceNote: 'Response line + CRLF + serialized headers + CRLF + body.',
+      },
+    ],
+    events,
+    steps,
+    nodeStates: {
+      client: { status: 'active', badge: status === 200 ? 'browser / curl' : 'request rejected' },
+      session: { status: 'active', badge: `picked ${status}` },
+      res: { status: 'healthy', badge: responseLine },
+      headers: { status: 'active', badge: `${headers.length} headers` },
+      serialize: { status: 'busy', badge: `${formatBytes(body.length)} → ${formatBytes(serializedLen)}` },
+      out: { status: 'active', badge: formatBytes(serializedLen) },
+    },
+    edgeStates: {
+      'c-session': { status: 'flowing', tone: 'blue' },
+      'session-res': { status: 'flowing', tone: createTone },
+      'res-headers': { status: 'flowing', tone: 'blue' },
+      'res-ser': { status: 'flowing', tone: 'violet' },
+      'headers-ser': { status: 'flowing', tone: 'blue' },
+      'ser-out': { status: 'flowing', tone: 'amber' },
+      'out-client': { status: 'flowing', tone: 'green' },
     },
   }
 }

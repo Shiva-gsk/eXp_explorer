@@ -1155,9 +1155,193 @@ if (!client_to_up && !up_to_client && !file_to_client) xps_session_destroy(s);`,
     },
   },
   {
+    id: 15,
+    phase: 2,
+    phaseLabel: 'Phase 2 · HTTP & Config',
+    title: 'HTTP Response',
+    shortTitle: 'HTTP Response',
+    subtitle: 'xps_http_res_create → default headers → serialize into one buffer.',
+    description:
+      'Stage 15 adds the xps_http_res module. xps_http_res_create(core, code) writes the HTTP/1.1 response line for the status code and sets default headers (Date, Server, Access-Control-Allow-Origin). session_process_request() attaches the body, Content-Type, and Content-Length, then xps_http_res_serialize() flattens the response line, headers, and body into a single xps_buffer_t for to_client_buff.',
+    bigIdea:
+      'Every reply becomes one structured xps_http_res_t — status line, key-value headers, body — that serializes into a single byte stream.',
+    port: '8001',
+    docUrl: 'https://expserver.github.io/roadmap/phase-2/stage-15.html',
+    concepts: [
+      'xps_http_res_t',
+      'response_line[70]',
+      'xps_http_set_header()',
+      'xps_http_res_serialize()',
+      'Content-Length',
+    ],
+    learnItems: [
+      'How xps_http_res_create() fills response_line[70] from the status code and HTTP version',
+      'Why Date, Server, and Access-Control-Allow-Origin are set as default headers',
+      'How xps_http_set_header() appends key-value pairs to the headers vector',
+      'How session_process_request() picks 400, 403, 404, or 200 and adds Content-Type / Content-Length',
+      'How xps_http_res_serialize() copies response line, headers, CRLF separator, and body into to_client_buff',
+    ],
+    keyFiles: [
+      'src/http/xps_http_res.h',
+      'src/http/xps_http_res.c',
+      'src/http/xps_http.c',
+      'src/core/xps_session.c',
+    ],
+    nodes: [
+      {
+        id: 'client',
+        label: 'HTTP Client',
+        sublabel: 'browser / curl',
+        kind: 'client',
+        x: 100,
+        y: 212,
+        pos3d: [-3.7, 0.1, 0],
+        role: 'Sends an HTTP request and reads the raw HTTP/1.1 response bytes from the socket.',
+      },
+      {
+        id: 'session',
+        label: 'session_process_request()',
+        sublabel: 'picks status + body',
+        kind: 'session',
+        x: 292,
+        y: 212,
+        pos3d: [-1.9, 0.05, 0],
+        structName: 'xps_session_t',
+        role: 'Chooses 200, 400, 403, or 404 from the request parse result and file lookup error, then builds the response.',
+      },
+      {
+        id: 'res',
+        label: 'xps_http_res_t',
+        sublabel: 'response_line[70]',
+        kind: 'server',
+        x: 505,
+        y: 100,
+        pos3d: [0.1, 1.35, -0.3],
+        structName: 'struct xps_http_res_s',
+        role: 'Carries the response line ("HTTP/1.1 200 OK"), the headers vector, and the body buffer.',
+      },
+      {
+        id: 'headers',
+        label: 'headers vec_void_t',
+        sublabel: 'Date · Server · CORS',
+        kind: 'buffer',
+        x: 505,
+        y: 322,
+        pos3d: [0.1, -1.3, 0.4],
+        structName: 'vec_void_t headers',
+        role: 'Key-value list grown by xps_http_set_header(): Date, Server, Access-Control-Allow-Origin, Content-Type, Content-Length.',
+      },
+      {
+        id: 'serialize',
+        label: 'xps_http_res_serialize()',
+        sublabel: 'one xps_buffer_t',
+        kind: 'core',
+        x: 715,
+        y: 212,
+        pos3d: [2.1, 0.05, 0],
+        role: 'Measures response_line + serialized headers + CRLF + body, allocates one buffer, and copies each part in order.',
+      },
+      {
+        id: 'out',
+        label: 'to_client_buff',
+        sublabel: 'queued for client_sink',
+        kind: 'buffer',
+        x: 895,
+        y: 212,
+        pos3d: [3.8, 0.05, 0.1],
+        role: 'Holds the serialized byte stream until the client sink writes it to the socket with send().',
+      },
+    ],
+    edges: [
+      { id: 'c-session', from: 'client', to: 'session', label: 'HTTP request' },
+      { id: 'session-res', from: 'session', to: 'res', label: 'xps_http_res_create(core, code)' },
+      { id: 'res-headers', from: 'res', to: 'headers', label: 'xps_http_set_header()' },
+      { id: 'res-ser', from: 'res', to: 'serialize', label: 'serialize' },
+      { id: 'headers-ser', from: 'headers', to: 'serialize', label: 'header text', dashed: true },
+      { id: 'ser-out', from: 'serialize', to: 'out', label: 'to_client_buff' },
+      { id: 'out-client', from: 'out', to: 'client', label: 'send()' },
+    ],
+    controls: [
+      {
+        id: 'status',
+        label: 'Response status',
+        description:
+          'Status code passed to xps_http_res_create(). It selects the response line and the body set by session_process_request().',
+        options: [
+          { value: '200', label: '200 OK' },
+          { value: '400', label: '400 Bad Request' },
+          { value: '403', label: '403 Forbidden' },
+          { value: '404', label: '404 Not Found' },
+        ],
+        defaultValue: '200',
+      },
+    ],
+    presets: [
+      {
+        id: 'ok',
+        label: '200 OK',
+        tone: 'good',
+        outcome: 'index.html served: response line + 5 headers + body in one buffer',
+        values: { status: '200' },
+      },
+      {
+        id: 'bad-request',
+        label: '400 Bad Request',
+        tone: 'warn',
+        outcome: 'http_req == NULL → malformed request refused with 400',
+        values: { status: '400' },
+      },
+      {
+        id: 'forbidden',
+        label: '403 Forbidden',
+        tone: 'danger',
+        outcome: 'E_PERMISSION from xps_file_create() → 403 response',
+        values: { status: '403' },
+      },
+      {
+        id: 'not-found',
+        label: '404 Not Found',
+        tone: 'warn',
+        outcome: 'E_NOTFOUND or missing index file → 404 response',
+        values: { status: '404' },
+      },
+    ],
+    legend: [
+      { label: 'request / headers', tone: 'blue' },
+      { label: '2xx created', tone: 'green' },
+      { label: 'buffered bytes', tone: 'amber' },
+      { label: 'serialize', tone: 'violet' },
+      { label: '4xx client error', tone: 'red' },
+    ],
+    snippet: {
+      filename: 'src/http/xps_http_res.c',
+      caption:
+        'xps_http_res_create() builds the response line and default headers; xps_http_res_serialize() flattens everything into one buffer.',
+      code: `xps_http_res_t *xps_http_res_create(xps_core_t *core, u_int code) {
+  xps_http_res_t *http_res = malloc(sizeof(xps_http_res_t));
+  snprintf(http_res->response_line, sizeof(http_res->response_line),
+           "HTTP/1.1 %u %s", code, status_text(code));
+  vec_init(&(http_res->headers));
+  xps_http_set_header(&(http_res->headers), "Date", time_buf);
+  xps_http_set_header(&(http_res->headers), "Server", SERVER_NAME);
+  xps_http_set_header(&(http_res->headers), "Access-Control-Allow-Origin", "*");
+  return http_res;
+}
+
+xps_buffer_t *xps_http_res_serialize(xps_http_res_t *http_res) {
+  xps_buffer_t *headers_str = xps_http_serialize_headers(&http_res->headers);
+  size_t final_len = strlen(http_res->response_line) + 2 +
+                     headers_str->len + 2 + http_res->body->len;
+  xps_buffer_t *buff = xps_buffer_create(final_len, 0, NULL);
+  /* copy response_line, "\\r\\n", headers_str, "\\r\\n", body */
+  return buff;
+}`,
+    },
+  },
+  {
     id: 20,
     phase: 3,
-    phaseLabel: 'Phase 3 Preview · Scaling',
+    phaseLabel: 'Phase 3 · Security & Scaling',
     title: 'Load Balancing',
     shortTitle: 'Load Balancing',
     subtitle: 'Distribute reverse-proxy requests with round_robin or ip_hash.',
@@ -1297,5 +1481,9 @@ else // default: round_robin
 
 export const stages: StageMeta[] = validateStages(rawStages)
 
+export const phase0Stages = stages.filter((s) => s.phase === 0)
 export const phase1Stages = stages.filter((s) => s.phase === 1)
-export const previewStages = stages.filter((s) => s.phase === 3)
+export const phase2Stages = stages.filter((s) => s.phase === 2)
+export const phase3Stages = stages.filter((s) => s.phase === 3)
+/** @deprecated temporary alias while the explorer migrates to phase3Stages. */
+export const previewStages = phase3Stages
