@@ -8,6 +8,7 @@ import {
   DEFAULT_XPS_CONFIG,
   buildRuntime,
   formatBytes,
+  generateDirectoryListing,
   getVirtualEntry,
   isIpAllowed,
   listVirtualDirectory,
@@ -58,6 +59,8 @@ export function runSimulation(stage: StageMeta, settings: Record<string, string>
       return simStage15(s)
     case 16:
       return simStage16(s)
+    case 17:
+      return simStage17(s)
     case 20:
       return simStage20(s)
     default:
@@ -1804,6 +1807,560 @@ function simStage16(s: Record<string, string>): SimulationOutput {
       'config-file': fileHits > 0 ? { status: 'flowing', tone: 'green' } : { status: 'idle' },
       'config-redirect': redirectHits > 0 ? { status: 'flowing', tone: 'amber' } : { status: 'idle' },
       'config-upstream': proxyHits > 0 ? { status: 'flowing', tone: 'violet' } : { status: 'idle' },
+    },
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Stage 17 — Directory Browsing (Phase 2)                                   */
+/* -------------------------------------------------------------------------- */
+
+function simStage17(s: Record<string, string>): SimulationOutput {
+  const rawFolder = s.folder ?? 'browse'
+  const folder = rawFolder === 'index' || rawFolder === 'empty' ? rawFolder : 'browse'
+  const events: EventRow[] = []
+  const add = (event: Omit<EventRow, 'index'>) => addEvent(events, event)
+
+  if (folder === 'index') {
+    const indexEntry = getVirtualEntry('public/index.html')
+    const body = indexEntry?.body ?? ''
+    const bodyBytes = body.length
+    const headersText = [
+      ['Date', 'Sat, 19 Dec 2026 00:00:00 GMT'],
+      ['Server', 'eXpServer'],
+      ['Access-Control-Allow-Origin', '*'],
+      ['Content-Type', 'text/html'],
+      ['Content-Length', String(bodyBytes)],
+    ]
+      .map(([key, value]) => `${key}: ${value}`)
+      .join('\r\n')
+    const responseLen = 'HTTP/1.1 200 OK'.length + 2 + headersText.length + 2 + bodyBytes
+
+    const iReq = add({
+      time: '0.000s',
+      source: 'HTTP Client',
+      destination: 'xps_session',
+      kind: 'REQUEST',
+      detail: 'GET / HTTP/1.1 · Host: localhost:8001',
+      size: '—',
+      tone: 'blue',
+      activeNodes: ['client', 'session'],
+      activeEdges: ['c-session'],
+      seqFrom: 'client',
+      seqTo: 'session',
+      seqLabel: 'GET /',
+    })
+    const iLookup = add({
+      time: '0.004s',
+      source: 'xps_session',
+      destination: 'xps_config_lookup()',
+      kind: 'LOOKUP',
+      detail: 'route "/" is file_serve → resource_path = ../public/ (directory "/")',
+      size: '—',
+      tone: 'blue',
+      activeNodes: ['session', 'config'],
+      activeEdges: ['session-config'],
+      seqFrom: 'session',
+      seqTo: 'config',
+      seqLabel: 'xps_config_lookup()',
+    })
+    const iIsDir = add({
+      time: '0.005s',
+      source: 'xps_config_lookup()',
+      destination: 'public/',
+      kind: 'IS_DIR',
+      detail: 'is_dir("public") → true · probing route index [index.html]',
+      size: '—',
+      tone: 'amber',
+      activeNodes: ['config', 'fs'],
+      activeEdges: ['config-fs'],
+      seqFrom: 'config',
+      seqTo: 'fs',
+      seqLabel: 'index probe',
+    })
+    const iIndex = add({
+      time: '0.006s',
+      source: 'xps_config_lookup()',
+      destination: 'lookup->file_path',
+      kind: 'INDEX',
+      detail: 'is_file("public/index.html") → true → lookup->file_path = resource_path; lookup->dir_path stays NULL',
+      size: '—',
+      tone: 'green',
+      activeNodes: ['config', 'fs'],
+      activeEdges: ['config-fs'],
+      seqFrom: 'config',
+      seqTo: 'fs',
+      seqLabel: 'index.html found',
+    })
+    const iFile = add({
+      time: '0.008s',
+      source: 'session_process_request()',
+      destination: 'xps_file',
+      kind: 'FILE',
+      detail: `lookup->dir_path == NULL → skip xps_directory_browsing(); xps_file_create("public/index.html") streams ${formatBytes(bodyBytes)}`,
+      size: formatBytes(bodyBytes),
+      tone: 'green',
+      activeNodes: ['session', 'fs', 'html'],
+      activeEdges: ['fs-html'],
+      seqFrom: 'fs',
+      seqTo: 'html',
+      seqLabel: 'index.html → body',
+    })
+    const iResponse = add({
+      time: '0.010s',
+      source: 'xps_session',
+      destination: 'xps_http_res_t',
+      kind: 'RESPONSE',
+      detail: `xps_http_res_create(core, 200) · Content-Type: text/html · Content-Length: ${bodyBytes}; body = public/index.html`,
+      size: formatBytes(bodyBytes),
+      tone: 'green',
+      activeNodes: ['session', 'config', 'html'],
+      activeEdges: ['html-session'],
+      seqFrom: 'html',
+      seqTo: 'session',
+      seqLabel: '200 OK · set_body()',
+    })
+    const iSend = add({
+      time: '0.012s',
+      source: 'client_sink',
+      destination: 'HTTP Client',
+      kind: 'SEND',
+      detail: `send() writes the ${formatBytes(responseLen)} serialized response (headers + index.html) — xps_directory_browsing() was never called`,
+      size: formatBytes(responseLen),
+      tone: 'green',
+      activeNodes: ['session', 'html', 'client'],
+      activeEdges: ['session-client'],
+      seqFrom: 'session',
+      seqTo: 'client',
+      seqLabel: '200 OK · index.html',
+    })
+
+    const steps: GuidedStep[] = [
+      {
+        id: 's17-1',
+        shortLabel: 'Request',
+        badge: 'REQUEST',
+        badgeTone: 'blue',
+        title: 'Browser requests the directory root /',
+        body: 'GET / arrives on port 8001. session_process_request() calls xps_config_lookup() with pathname "/" before it decides how to produce a body.',
+        eventIndex: iReq,
+      },
+      {
+        id: 's17-2',
+        shortLabel: 'Lookup',
+        badge: 'LOOKUP',
+        badgeTone: 'blue',
+        title: 'Route "/" maps / into ../public/',
+        body: 'path_join(route->dir_path, "/") produces public/. It is not a regular file, so the lookup checks is_dir() and then probes the route index list — index.html.',
+        eventIndex: iLookup,
+      },
+      {
+        id: 's17-3',
+        shortLabel: 'Index hit',
+        badge: 'INDEX',
+        badgeTone: 'green',
+        title: 'index.html exists → file_path is set',
+        body: 'is_file("public/index.html") succeeds. lookup->file_path points at index.html and lookup->dir_path stays NULL, so the directory-browsing fallback is never triggered.',
+        eventIndex: iIndex,
+      },
+      {
+        id: 's17-4',
+        shortLabel: 'Stream file',
+        badge: 'FILE',
+        badgeTone: 'green',
+        title: 'xps_file streams index.html directly',
+        body: `Because dir_path is NULL, session_process_request() opens public/index.html with xps_file_create() and pipes its ${formatBytes(bodyBytes)} straight to session->file_sink.`,
+        eventIndex: iFile,
+      },
+      {
+        id: 's17-5',
+        shortLabel: 'Headers',
+        badge: '200 OK',
+        badgeTone: 'green',
+        title: '200 OK with Content-Type + Content-Length',
+        body: `The response carries text/html and Content-Length: ${bodyBytes}. Response line, headers, and body serialize into ${formatBytes(responseLen)} and are queued in to_client_buff.`,
+        eventIndex: iResponse,
+      },
+      {
+        id: 's17-6',
+        shortLabel: 'Send',
+        badge: 'SEND',
+        badgeTone: 'green',
+        title: 'Response sent — no directory listing',
+        body: 'client_sink writes the serialized response and the browser renders public/index.html. Switch the control to public/docs/ or public/empty/ to see xps_directory_browsing() take over when the index probe fails.',
+        eventIndex: iSend,
+        callout: 'The index file always wins: directory browsing only runs when every configured index file is missing.',
+      },
+    ]
+
+    return {
+      impactTitle: 'index.html wins — xps_directory_browsing() is never called',
+      impactSummary:
+        'xps_config_lookup() finds public/index.html while probing the route index list, so it sets file_path and leaves dir_path NULL. session_process_request() streams the file directly: 200 OK, text/html, Content-Length set, no listing generated.',
+      impactTone: 'green',
+      metrics: [
+        {
+          id: 'mode',
+          label: 'RESOLUTION',
+          value: 'index.html',
+          sub: 'lookup->file_path = public/index.html',
+          tone: 'green',
+          provenance: 'model',
+          provenanceNote: 'xps_config_lookup() sets file_path when a route index file exists.',
+        },
+        {
+          id: 'entries',
+          label: 'INDEX PROBED',
+          value: '1',
+          unit: 'file',
+          sub: 'public/index.html served directly',
+          tone: 'blue',
+          provenance: 'derived',
+          provenanceNote: 'Route "/" index list is ["index.html"] in the Stage 16/17 configuration.',
+        },
+        {
+          id: 'index',
+          label: 'dir_path',
+          value: 'NULL',
+          sub: 'browsing fallback stays idle',
+          tone: 'green',
+          provenance: 'simulated',
+          provenanceNote: 'xps_config_lookup() only sets dir_path when no index file is found.',
+        },
+        {
+          id: 'response',
+          label: 'RESPONSE',
+          value: '200 OK',
+          sub: `${formatBytes(bodyBytes)} · text/html`,
+          tone: 'green',
+          provenance: 'simulated',
+          provenanceNote: 'Body length of the public/index.html fixture.',
+        },
+      ],
+      events,
+      steps,
+      nodeStates: {
+        client: { status: 'active', badge: 'GET /' },
+        session: { status: 'active', badge: 'REQ_FILE_SERVE' },
+        config: { status: 'healthy', badge: 'file_path = public/index.html' },
+        fs: { status: 'healthy', badge: 'public/ · index.html found' },
+        dir: { status: 'idle', badge: 'not called' },
+        html: { status: 'active', badge: `index.html · ${formatBytes(bodyBytes)}` },
+      },
+      edgeStates: {
+        'c-session': { status: 'flowing', tone: 'blue' },
+        'session-config': { status: 'flowing', tone: 'blue' },
+        'config-fs': { status: 'flowing', tone: 'blue' },
+        'fs-dir': { status: 'idle' },
+        'dir-html': { status: 'idle' },
+        'fs-html': { status: 'flowing', tone: 'green' },
+        'html-session': { status: 'flowing', tone: 'green' },
+        'session-client': { status: 'flowing', tone: 'green' },
+      },
+    }
+  }
+
+  // Directory listing fallback: /docs/ (3 entries) or /empty/ (0 entries)
+  const isEmpty = folder === 'empty'
+  const url = isEmpty ? '/empty/' : '/docs/'
+  const virtualDir = isEmpty ? 'public/empty' : 'public/docs'
+  const dirLabel = isEmpty ? 'empty/' : 'docs/'
+  const entries = listVirtualDirectory(virtualDir)
+  const listing = generateDirectoryListing(virtualDir, url)
+  const listingBytes = listing.length
+  const dirCount = entries.filter((entry) => entry.kind === 'dir').length
+  const fileCount = entries.length - dirCount
+  const names = entries.map((entry) => (entry.kind === 'dir' ? `${entry.name}/` : entry.name)).join(', ')
+  const statBits = entries
+    .slice(0, 4)
+    .map((entry) =>
+      entry.kind === 'dir'
+        ? `S_ISDIR("${entry.name}") → "${entry.name}/"`
+        : `S_ISREG("${entry.name}") ${formatBytes(entry.size)}`,
+    )
+    .join(' · ')
+
+  const iReq = add({
+    time: '0.000s',
+    source: 'HTTP Client',
+    destination: 'xps_session',
+    kind: 'REQUEST',
+    detail: `GET ${url} HTTP/1.1 · Host: localhost:8001`,
+    size: '—',
+    tone: 'blue',
+    activeNodes: ['client', 'session'],
+    activeEdges: ['c-session'],
+    seqFrom: 'client',
+    seqTo: 'session',
+    seqLabel: `GET ${url}`,
+  })
+  const iLookup = add({
+    time: '0.004s',
+    source: 'xps_session',
+    destination: 'xps_config_lookup()',
+    kind: 'LOOKUP',
+    detail: `route "/" is file_serve → resource_path = ../${virtualDir}/`,
+    size: '—',
+    tone: 'blue',
+    activeNodes: ['session', 'config'],
+    activeEdges: ['session-config'],
+    seqFrom: 'session',
+    seqTo: 'config',
+    seqLabel: 'xps_config_lookup()',
+  })
+  const iIsDir = add({
+    time: '0.005s',
+    source: 'xps_config_lookup()',
+    destination: 'is_dir()',
+    kind: 'IS_DIR',
+    detail: `is_dir("${virtualDir}") → true · probing route index [index.html]`,
+    size: '—',
+    tone: 'amber',
+    activeNodes: ['config', 'fs'],
+    activeEdges: ['config-fs'],
+    seqFrom: 'config',
+    seqTo: 'fs',
+    seqLabel: 'index probe',
+  })
+  const iFallback = add({
+    time: '0.006s',
+    source: 'xps_config_lookup()',
+    destination: 'lookup->dir_path',
+    kind: 'FALLBACK',
+    detail: `is_file("${virtualDir}/index.html") → false → lookup->dir_path = resource_path ("${virtualDir}"); lookup->file_path stays NULL`,
+    size: '—',
+    tone: 'amber',
+    activeNodes: ['config', 'fs'],
+    activeEdges: ['fs-dir'],
+    seqFrom: 'config',
+    seqTo: 'fs',
+    seqLabel: 'no index → dir_path',
+  })
+  const iDirectory = add({
+    time: '0.008s',
+    source: 'session_process_request()',
+    destination: 'xps_directory_browsing()',
+    kind: 'DIRECTORY',
+    detail: `lookup->dir_path != NULL → xps_directory_browsing("${virtualDir}", "${url}")`,
+    size: '—',
+    tone: 'violet',
+    activeNodes: ['session', 'config', 'dir'],
+    activeEdges: ['fs-dir'],
+    seqFrom: 'session',
+    seqTo: 'dir',
+    seqLabel: 'xps_directory_browsing()',
+  })
+  const iOpen = add({
+    time: '0.010s',
+    source: 'xps_directory_browsing()',
+    destination: 'DIR* stream',
+    kind: 'OPENDIR',
+    detail: `opendir("${virtualDir}") → readdir() yields ".", ".."${names ? `, ${names}` : ' and nothing else'}`,
+    size: '—',
+    tone: 'blue',
+    activeNodes: ['dir', 'fs'],
+    activeEdges: ['dir-html'],
+    seqFrom: 'dir',
+    seqTo: 'fs',
+    seqLabel: 'opendir / readdir',
+  })
+  const iStat = add({
+    time: '0.012s',
+    source: 'xps_directory_browsing()',
+    destination: 'stat()',
+    kind: 'STAT',
+    detail:
+      entries.length > 0
+        ? `${statBits} · format last-modified "%Y-%m-%d %H:%M:%S" · file size in KB`
+        : 'no entries after "." and ".." → the table body gets a single "(empty directory)" row',
+    size: '—',
+    tone: 'amber',
+    activeNodes: ['dir', 'fs'],
+    activeEdges: ['dir-html'],
+    seqFrom: 'dir',
+    seqTo: 'fs',
+    seqLabel: 'stat + mtime',
+  })
+  const iHtml = add({
+    time: '0.014s',
+    source: 'xps_directory_browsing()',
+    destination: 'xps_buffer_t',
+    kind: 'HTML',
+    detail: `appends "<!doctype html>…<h1>Index of ${url}</h1>" + ${entries.length} table row${entries.length === 1 ? '' : 's'}${entries.length === 0 ? ' ("(empty directory)")' : ''} → ${formatBytes(listingBytes)}`,
+    size: formatBytes(listingBytes),
+    tone: 'violet',
+    activeNodes: ['dir', 'html'],
+    activeEdges: ['dir-html'],
+    seqFrom: 'dir',
+    seqTo: 'html',
+    seqLabel: 'HTML buffer',
+  })
+  const iResponse = add({
+    time: '0.016s',
+    source: 'xps_session',
+    destination: 'xps_http_res_t',
+    kind: 'RESPONSE',
+    detail: `xps_http_res_create(core, 200) + xps_http_res_set_body(dir_html) → Content-Type: text/html · Content-Length: ${listingBytes}`,
+    size: formatBytes(listingBytes),
+    tone: 'green',
+    activeNodes: ['html', 'session'],
+    activeEdges: ['html-session'],
+    seqFrom: 'html',
+    seqTo: 'session',
+    seqLabel: '200 OK · set_body()',
+  })
+  const iSend = add({
+    time: '0.018s',
+    source: 'client_sink',
+    destination: 'HTTP Client',
+    kind: 'SEND',
+    detail: `send() writes "HTTP/1.1 200 OK", headers, and the ${formatBytes(listingBytes)} HTML listing → browser renders "Index of ${url}"`,
+    size: formatBytes(listingBytes),
+    tone: 'green',
+    activeNodes: ['session', 'client'],
+    activeEdges: ['session-client'],
+    seqFrom: 'session',
+    seqTo: 'client',
+    seqLabel: isEmpty ? '200 OK · empty listing' : '200 OK · listing',
+  })
+
+  const steps: GuidedStep[] = [
+    {
+      id: 's17-1',
+      shortLabel: 'Request',
+      badge: 'REQUEST',
+      badgeTone: 'blue',
+      title: isEmpty ? 'Browser requests an empty directory' : 'Browser requests /docs/, a directory without an index',
+      body: isEmpty
+        ? 'GET /empty/ is a valid request. The trap is that public/empty/ contains no index.html, so the lookup cannot hand back a file path.'
+        : 'GET /docs/ arrives on port 8001. public/docs/ exists and holds guide.md, notes.txt, and sub/, but it has no index.html — so there is no obvious file to serve.',
+      eventIndex: iReq,
+    },
+    {
+      id: 's17-2',
+      shortLabel: 'Lookup',
+      badge: 'LOOKUP',
+      badgeTone: 'blue',
+      title: `Route "/" maps the URL to ../${virtualDir}/`,
+      body: 'session_process_request() calls xps_config_lookup() with pathname ' + url + '. path_join(route->dir_path, relative) points at ' + virtualDir + ', which is not a regular file.',
+      eventIndex: iLookup,
+    },
+    {
+      id: 's17-3',
+      shortLabel: 'Probe',
+      badge: 'INDEX',
+      badgeTone: 'amber',
+      title: 'is_dir() succeeds, but every index file misses',
+      body: 'The lookup checks is_dir(resource_path) → true, then loops over route->index (["index.html"]). is_file("' + virtualDir + '/index.html") is false, so index_file_found stays false.',
+      eventIndex: iIsDir,
+    },
+    {
+      id: 's17-4',
+      shortLabel: 'Fallback',
+      badge: 'DIR_PATH',
+      badgeTone: 'amber',
+      title: 'No index file → lookup->dir_path = resource_path',
+      body: 'Instead of freeing resource_path and returning 404 like Stage 16, xps_config_lookup() stores the directory in lookup->dir_path and leaves file_path NULL. That single field is the signal for directory browsing.',
+      eventIndex: iFallback,
+      callout: 'Stage 16 returned 404 here; Stage 17 turns the same lookup result into a 200 OK listing.',
+    },
+    {
+      id: 's17-5',
+      shortLabel: 'Browse',
+      badge: 'directory',
+      badgeTone: 'violet',
+      title: 'session calls xps_directory_browsing(dir_path, pathname)',
+      body: 'session_process_request() sees lookup->dir_path is set and invokes xps_directory_browsing(). The function opens ' + virtualDir + ' with opendir(), walks entries with readdir(), and classifies each with stat() and S_ISDIR / S_ISREG.' + (isEmpty ? ' Only "." and ".." come back, so no entries are added.' : ' It sorts directories first and emits name, size in KB, and last-modified time for each entry.'),
+      eventIndex: iDirectory,
+    },
+    {
+      id: 's17-6',
+      shortLabel: 'HTML body',
+      badge: 'HTML',
+      badgeTone: 'violet',
+      title: 'The generated HTML page becomes the response body',
+      body: `xps_directory_browsing() returns an xps_buffer_t holding the complete page — "<h1>Index of ${url}</h1>" plus ${entries.length} row${entries.length === 1 ? '' : 's'}${entries.length === 0 ? ' with "(empty directory)"' : ''} (${formatBytes(listingBytes)}). session_process_request() wraps it in xps_http_res_create(core, 200), sets text/html and Content-Length, and serializes it for to_client_buff.`,
+      eventIndex: iHtml,
+    },
+    {
+      id: 's17-7',
+      shortLabel: 'Send',
+      badge: '200 OK',
+      badgeTone: 'green',
+      title: 'Browser renders the directory index',
+      body: `client_sink sends "HTTP/1.1 200 OK" with the ${formatBytes(listingBytes)} HTML listing. Every entry is a clickable link${isEmpty ? ' — the table simply says "(empty directory)"' : ''}. closedir() releases the DIR* stream after the buffer is built.`,
+      eventIndex: iResponse,
+    },
+  ]
+
+  const entriesSub = entries.length === 0 ? 'empty directory' : `${dirCount} dir · ${fileCount} file${fileCount === 1 ? '' : 's'}`
+
+  return {
+    impactTitle: isEmpty
+      ? 'Empty directory still returns a valid HTML page'
+      : 'No index file → generated HTML listing for /docs/',
+    impactSummary: isEmpty
+      ? 'xps_config_lookup() sets dir_path when the index probe misses. xps_directory_browsing() then runs opendir() / readdir() over public/empty/, finds only "." and "..", and still returns a 200 OK page whose table contains an "(empty directory)" row.'
+      : `xps_config_lookup() sets dir_path when index.html is missing. session_process_request() calls xps_directory_browsing(), which walks public/docs/ with opendir(), readdir(), and stat() and returns a ${formatBytes(listingBytes)} text/html table listing sub/, guide.md, and notes.txt with size in KB and last-modified time.`,
+    impactTone: isEmpty ? 'amber' : 'green',
+    metrics: [
+      {
+        id: 'mode',
+        label: 'RESOLUTION',
+        value: 'Directory listing',
+        sub: `xps_directory_browsing("${virtualDir}")`,
+        tone: 'violet',
+        provenance: 'model',
+        provenanceNote: 'xps_config_lookup() sets dir_path when no index file exists in the directory.',
+      },
+      {
+        id: 'entries',
+        label: 'ENTRIES',
+        value: String(entries.length),
+        unit: entries.length === 1 ? 'entry' : 'entries',
+        sub: entriesSub,
+        tone: entries.length > 0 ? 'blue' : 'amber',
+        provenance: 'derived',
+        provenanceNote: `Counted from the ${virtualDir} virtual directory fixture.`,
+      },
+      {
+        id: 'index',
+        label: 'INDEX PROBE',
+        value: 'Not found',
+        sub: 'index.html missing → dir_path set',
+        tone: 'amber',
+        provenance: 'model',
+        provenanceNote: 'The route index list is ["index.html"]; the probe fails.',
+      },
+      {
+        id: 'response',
+        label: 'RESPONSE',
+        value: '200 OK',
+        sub: `${formatBytes(listingBytes)} · text/html`,
+        tone: 'green',
+        provenance: 'derived',
+        provenanceNote: 'Byte length of the HTML listing generated for the fixture directory.',
+      },
+    ],
+    events,
+    steps,
+    nodeStates: {
+      client: { status: 'active', badge: `GET ${url}` },
+      session: { status: 'active', badge: 'REQ_FILE_SERVE' },
+      config: { status: 'healthy', badge: `dir_path = ${virtualDir}` },
+      fs: { status: 'healthy', badge: `${dirLabel} no index.html` },
+      dir: { status: 'busy', badge: `${entries.length} entr${entries.length === 1 ? 'y' : 'ies'} walked` },
+      html: { status: 'active', badge: `generated HTML · ${formatBytes(listingBytes)}` },
+    },
+    edgeStates: {
+      'c-session': { status: 'flowing', tone: 'blue' },
+      'session-config': { status: 'flowing', tone: 'blue' },
+      'config-fs': { status: 'flowing', tone: 'amber' },
+      'fs-dir': { status: 'flowing', tone: 'amber' },
+      'dir-html': { status: 'flowing', tone: 'violet' },
+      'fs-html': { status: 'idle' },
+      'html-session': { status: 'flowing', tone: 'green' },
+      'session-client': { status: 'flowing', tone: 'green' },
     },
   }
 }

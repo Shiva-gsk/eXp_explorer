@@ -1472,6 +1472,184 @@ switch (lookup->type) {
     },
   },
   {
+    id: 17,
+    phase: 2,
+    phaseLabel: 'Phase 2 · HTTP & Config',
+    title: 'Directory Browsing',
+    shortTitle: 'Directory Browse',
+    subtitle: 'No index file in a directory → xps_directory_browsing() generates an HTML listing.',
+    description:
+      'Stage 17 adds the xps_directory module. When xps_config_lookup() lands on a directory and none of the route index files exist, it sets lookup->dir_path = resource_path instead of failing. session_process_request() then calls xps_directory_browsing(dir_path, pathname), which walks the directory with opendir(), readdir(), and stat() and builds an HTML table (name, size in KB, last-modified time) that becomes a 200 OK text/html response. Requests that do find an index file, such as public/, still stream that file directly.',
+    bigIdea: 'A missing index file no longer means 404 — the directory itself becomes a generated HTML page.',
+    port: '8001',
+    docUrl: 'https://expserver.github.io/roadmap/phase-2/stage-17.html',
+    badge: 'CONFIG LAB',
+    concepts: [
+      'xps_directory_browsing()',
+      'opendir() / readdir() / closedir()',
+      'S_ISDIR / S_ISREG',
+      'lookup->dir_path',
+      'index.html probe',
+    ],
+    learnItems: [
+      'How xps_config_lookup() distinguishes a file, a directory with an index, and a directory without one',
+      'Why lookup->dir_path = resource_path is the hand-off that enables directory browsing',
+      'How opendir(), readdir(), and stat() enumerate entries and classify them with S_ISDIR / S_ISREG',
+      'How the generated HTML table lists name, file size in KB, and last-modified time',
+      'Why a directory with index.html (like public/) skips listing generation and streams the index file',
+    ],
+    keyFiles: [
+      'src/disk/xps_directory.h',
+      'src/disk/xps_directory.c',
+      'src/config/xps_config.c',
+      'src/core/xps_session.c',
+    ],
+    nodes: [
+      {
+        id: 'client',
+        label: 'HTTP Client',
+        sublabel: 'browser / curl',
+        kind: 'client',
+        x: 90,
+        y: 210,
+        pos3d: [-3.8, 0.05, 0],
+        role: 'Requests a directory URL such as /docs/ and renders the returned HTML page.',
+      },
+      {
+        id: 'session',
+        label: 'xps_session',
+        sublabel: 'session_process_request()',
+        kind: 'session',
+        x: 258,
+        y: 210,
+        pos3d: [-2.2, 0.05, 0],
+        structName: 'xps_session_t',
+        role: 'Sees dir_path set in the lookup, calls xps_directory_browsing(), and puts the HTML buffer into a 200 OK response.',
+      },
+      {
+        id: 'config',
+        label: 'xps_config_lookup()',
+        sublabel: 'dir_path = resource_path',
+        kind: 'core',
+        x: 428,
+        y: 105,
+        pos3d: [-0.5, 1.3, -0.3],
+        structName: 'xps_config_lookup_t',
+        role: 'Tries each route index file in a directory; when none is found it stores the directory in lookup->dir_path.',
+      },
+      {
+        id: 'fs',
+        label: 'public/docs/',
+        sublabel: 'is_dir() → true',
+        kind: 'directory',
+        x: 612,
+        y: 105,
+        pos3d: [1.5, 1.3, -0.3],
+        role: 'The requested directory on disk. It exists, so is_dir() succeeds; the index probe for index.html is what fails.',
+      },
+      {
+        id: 'dir',
+        label: 'xps_directory_browsing()',
+        sublabel: 'opendir / readdir / stat',
+        kind: 'loop',
+        x: 612,
+        y: 320,
+        pos3d: [1.5, -1.3, 0.4],
+        role: 'Opens the directory, walks each entry with readdir(), stats it to tell files from directories, and appends a table row to an HTML buffer.',
+      },
+      {
+        id: 'html',
+        label: 'HTML listing',
+        sublabel: 'xps_buffer_t → body',
+        kind: 'file',
+        x: 840,
+        y: 210,
+        pos3d: [3.9, 0.05, 0],
+        role: 'The generated HTML page (or the index.html bytes when an index exists) that becomes the response body.',
+      },
+    ],
+    edges: [
+      { id: 'c-session', from: 'client', to: 'session', label: 'GET /docs/' },
+      { id: 'session-config', from: 'session', to: 'config', label: 'xps_config_lookup()' },
+      { id: 'config-fs', from: 'config', to: 'fs', label: 'resource_path' },
+      { id: 'fs-dir', from: 'fs', to: 'dir', label: 'no index → dir_path set' },
+      { id: 'dir-html', from: 'dir', to: 'html', label: 'rows: name · size · mtime' },
+      { id: 'fs-html', from: 'fs', to: 'html', label: 'index.html → file_path', dashed: true },
+      { id: 'html-session', from: 'html', to: 'session', label: 'xps_http_res_set_body()', dashed: true },
+      { id: 'session-client', from: 'session', to: 'client', label: '200 OK · text/html' },
+    ],
+    controls: [
+      {
+        id: 'folder',
+        label: 'Requested folder',
+        description:
+          'Directories without an index file fall back to xps_directory_browsing(); a folder with index.html is streamed directly.',
+        options: [
+          { value: 'browse', label: 'public/docs/ (no index)' },
+          { value: 'index', label: 'public/ (has index.html)' },
+          { value: 'empty', label: 'public/empty/ (empty)' },
+        ],
+        defaultValue: 'browse',
+      },
+    ],
+    presets: [
+      {
+        id: 'browse-docs',
+        label: 'Browse /docs/',
+        tone: 'good',
+        outcome: 'No index.html → generated HTML listing with 3 entries',
+        values: { folder: 'browse' },
+      },
+      {
+        id: 'index',
+        label: 'Serve index.html',
+        tone: 'default',
+        outcome: '/ → public/index.html streamed directly; no listing generated',
+        values: { folder: 'index' },
+      },
+      {
+        id: 'empty',
+        label: 'Empty directory',
+        tone: 'warn',
+        outcome: '/empty/ → HTML page with an "(empty directory)" row',
+        values: { folder: 'empty' },
+      },
+    ],
+    configLab: true,
+    legend: [
+      { label: 'request / lookup', tone: 'blue' },
+      { label: 'file or listing ok', tone: 'green' },
+      { label: 'index probe', tone: 'amber' },
+      { label: 'directory listing', tone: 'violet' },
+      { label: 'file not found', tone: 'red' },
+    ],
+    snippet: {
+      filename: 'src/disk/xps_directory.c',
+      caption:
+        'The lookup exposes dir_path when no index file is found; xps_directory_browsing() turns that directory into an HTML buffer with opendir(), readdir(), and stat().',
+      code: `// xps_config.c — xps_config_lookup()
+if (is_file(resource_path)) {
+  lookup->file_path = resource_path;
+} else if (is_dir(resource_path)) {
+  for (size_t i = 0; i < route->index.length; i++) {
+    /* probe path_join(resource_path, route->index.data[i]) */
+  }
+  if (!index_file_found) {
+    lookup->dir_path = resource_path;   // Stage 17 fallback
+  }
+}
+
+// xps_session.c — session_process_request()
+if (lookup->dir_path != NULL) {
+  xps_buffer_t *dir_html =
+      xps_directory_browsing(lookup->dir_path, http_req->pathname);
+  xps_http_res_t *http_res = xps_http_res_create(session->core, HTTP_OK);
+  xps_http_res_set_body(http_res, dir_html);
+  xps_http_set_header(&http_res->headers, "Content-Type", "text/html");
+}`,
+    },
+  },
+  {
     id: 20,
     phase: 3,
     phaseLabel: 'Phase 3 · Security & Scaling',
