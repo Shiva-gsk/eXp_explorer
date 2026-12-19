@@ -143,21 +143,181 @@ function isDict(value: unknown): value is Dict {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function offsetToPosition(text: string, offset: number): { line: number; column: number } {
+  const clamped = Math.min(text.length, Math.max(0, offset))
+  const before = text.slice(0, clamped)
+  const lines = before.split(/\r?\n/)
+  return { line: lines.length, column: lines[lines.length - 1].length + 1 }
+}
+
+/**
+ * Minimal JSON syntax scanner used only to recover an error offset when the host's
+ * JSON.parse message does not include a position (some V8 builds omit it for
+ * "Unexpected token" errors).
+ */
+function locateJsonError(text: string): { offset: number; message: string } | null {
+  const len = text.length
+  let i = 0
+  class JsonScanFailure {
+    offset: number
+    message: string
+    constructor(offset: number, message: string) {
+      this.offset = offset
+      this.message = message
+    }
+  }
+  const skipWs = () => {
+    while (i < len && (text[i] === ' ' || text[i] === '\n' || text[i] === '\r' || text[i] === '\t')) i++
+  }
+  const describe = (ch: string | undefined) => (ch === undefined ? 'end of input' : `'${ch}'`)
+  const fail = (message: string): never => {
+    throw new JsonScanFailure(i, message)
+  }
+  const parseString = () => {
+    i++
+    while (i < len) {
+      const ch = text[i]
+      if (ch === '"') {
+        i++
+        return
+      }
+      if (ch === '\\') {
+        i++
+        const esc = text[i]
+        if (esc === undefined) fail('Unterminated string in JSON')
+        if ('"\\/bfnrt'.includes(esc)) {
+          i++
+        } else if (esc === 'u') {
+          i++
+          for (let k = 0; k < 4; k++) {
+            if (!/[0-9a-fA-F]/.test(text[i] ?? '')) fail('Invalid Unicode escape in JSON')
+            i++
+          }
+        } else {
+          fail(`Invalid escape sequence ${describe(esc)} in JSON`)
+        }
+      } else if (ch < ' ') {
+        fail('Unescaped control character in JSON string')
+      } else {
+        i++
+      }
+    }
+    fail('Unterminated string in JSON')
+  }
+  const parseNumber = () => {
+    const match = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(text.slice(i))
+    if (!match) fail(`Unexpected token ${describe(text[i])}`)
+    i += (match as RegExpExecArray)[0].length
+  }
+  const parseValue = (): void => {
+    skipWs()
+    const ch = text[i]
+    if (ch === undefined) fail('Unexpected end of JSON input')
+    if (ch === '{') {
+      i++
+      skipWs()
+      if (text[i] === '}') {
+        i++
+        return
+      }
+      for (;;) {
+        skipWs()
+        if (text[i] !== '"') fail(`Expected double-quoted property name in JSON, got ${describe(text[i])}`)
+        parseString()
+        skipWs()
+        if (text[i] !== ':') fail(`Expected ':' after property name in JSON, got ${describe(text[i])}`)
+        i++
+        parseValue()
+        skipWs()
+        const next = text[i]
+        if (next === ',') {
+          i++
+          skipWs()
+          if (text[i] === '}') fail('Trailing comma in JSON object')
+          continue
+        }
+        if (next === '}') {
+          i++
+          return
+        }
+        if (next === undefined) fail('Unexpected end of JSON input')
+        fail(`Expected ',' or '}' after property value in JSON, got ${describe(next)}`)
+      }
+    }
+    if (ch === '[') {
+      i++
+      skipWs()
+      if (text[i] === ']') {
+        i++
+        return
+      }
+      for (;;) {
+        parseValue()
+        skipWs()
+        const next = text[i]
+        if (next === ',') {
+          i++
+          skipWs()
+          if (text[i] === ']') fail('Trailing comma in JSON array')
+          continue
+        }
+        if (next === ']') {
+          i++
+          return
+        }
+        if (next === undefined) fail('Unexpected end of JSON input')
+        fail(`Expected ',' or ']' after array element in JSON, got ${describe(next)}`)
+      }
+    }
+    if (ch === '"') {
+      parseString()
+      return
+    }
+    if (ch === '-' || (ch >= '0' && ch <= '9')) {
+      parseNumber()
+      return
+    }
+    for (const literal of ['true', 'false', 'null']) {
+      if (text.startsWith(literal, i)) {
+        i += literal.length
+        return
+      }
+    }
+    fail(`Unexpected token ${describe(ch)} in JSON`)
+  }
+  try {
+    parseValue()
+    skipWs()
+    if (i < len) fail(`Unexpected token ${describe(text[i])} after JSON value`)
+    return null
+  } catch (error) {
+    if (error instanceof JsonScanFailure) return { offset: error.offset, message: error.message }
+    return null
+  }
+}
+
 function jsonErrorPosition(message: string, text: string): { line?: number; column?: number; clean: string } {
   const lineCol = /line (\d+) column (\d+)/i.exec(message)
   if (lineCol) {
-    return { line: Number(lineCol[1]), column: Number(lineCol[2]), clean: message }
+    return {
+      line: Number(lineCol[1]),
+      column: Number(lineCol[2]),
+      clean: message.replace(/\s+in JSON at position \d+.*$/i, ''),
+    }
   }
   const pos = /position (\d+)/i.exec(message)
-  if (!pos) return { clean: message }
-  const offset = Math.min(text.length, Math.max(0, Number(pos[1])))
-  const before = text.slice(0, offset)
-  const lines = before.split(/\r?\n/)
-  return {
-    line: lines.length,
-    column: lines[lines.length - 1].length + 1,
-    clean: message.replace(/\s*in JSON at position \d+.*$/i, ''),
+  if (pos) {
+    const position = offsetToPosition(text, Number(pos[1]))
+    return {
+      ...position,
+      clean: message.replace(/\s+in JSON at position \d+.*$/i, ''),
+    }
   }
+  const located = locateJsonError(text)
+  if (located) {
+    return { ...offsetToPosition(text, located.offset), clean: located.message }
+  }
+  return { clean: message }
 }
 
 function readStringArray(
