@@ -13,6 +13,7 @@ import {
   Braces,
   CheckCircle2,
   ChevronRight,
+  Network,
   Pause,
   Play,
   Radio,
@@ -37,6 +38,7 @@ import {
   type XpsRuntimeRoute,
   type XpsRuntimeServer,
 } from '@/lib/config'
+import { ConfigDiagram, type ConfigDiagramActivity } from './config-diagram'
 
 const AUTO_INTERVAL_MS = 900
 const AUTO_IPS = ['127.0.0.1', '127.0.0.2', '127.0.0.3'] as const
@@ -111,6 +113,33 @@ function buildAutoTargets(runtime: XpsRuntime): AutoTarget[] {
     }
   }
   return out
+}
+
+function routeStepPath(stageId: number, route: XpsRuntimeRoute): string {
+  if (stageId === 17 && route.type === 'file_serve') {
+    return joinRoutePath(route.req_path, 'docs/')
+  }
+  if (stageId === 19 && route.type === 'file_serve') {
+    return joinRoutePath(route.req_path, 'large.txt')
+  }
+  return route.req_path
+}
+
+function routeTarget(
+  stageId: number,
+  runtime: XpsRuntime,
+  server: XpsRuntimeServer,
+  route: XpsRuntimeRoute,
+  clientIp: string,
+  acceptGzip: boolean,
+): RequestTarget {
+  return {
+    port: server.listeners[0]?.port ?? runtime.listeners[0]?.port ?? 8001,
+    host: sampleHost(server.hostnames),
+    path: routeStepPath(stageId, route),
+    clientIp,
+    acceptGzip,
+  }
 }
 
 function defaultComposer(stageId: number, runtime: XpsRuntime | null): {
@@ -276,15 +305,50 @@ export function ConfigLab({ stageId, configText, onConfigTextChange }: ConfigLab
     )
   }, [runtime, portText, host, pathInput, clientIp, acceptGzip, execute])
 
-  const loadRoute = useCallback((server: XpsRuntimeServer, route: XpsRuntimeRoute) => {
+  const loadRoute = useCallback(
+    (server: XpsRuntimeServer, route: XpsRuntimeRoute) => {
+      setAuto(false)
+      setPortText(String(server.listeners[0]?.port ?? runtime?.listeners[0]?.port ?? 8001))
+      setHost(sampleHost(server.hostnames))
+      setPathInput(routeStepPath(stageId, route))
+    },
+    [runtime, stageId],
+  )
+
+  const sendRoute = useCallback(
+    (server: XpsRuntimeServer, route: XpsRuntimeRoute) => {
+      if (!runtime) return
+      setAuto(false)
+      const target = routeTarget(
+        stageId,
+        runtime,
+        server,
+        route,
+        clientIp.trim() || '127.0.0.1',
+        acceptGzip,
+      )
+      setPortText(String(target.port))
+      setHost(target.host)
+      setPathInput(target.path)
+      execute(target, false)
+    },
+    [runtime, stageId, clientIp, acceptGzip, execute],
+  )
+
+  const useEndpoint = useCallback((port: number, endpointHost: string) => {
     setAuto(false)
-    setPortText(String(server.listeners[0]?.port ?? runtime?.listeners[0]?.port ?? 8001))
-    setHost(sampleHost(server.hostnames))
-    let nextPath = route.req_path
-    if (stageId === 17 && route.type === 'file_serve') nextPath = joinRoutePath(route.req_path, 'docs/')
-    if (stageId === 19 && route.type === 'file_serve') nextPath = joinRoutePath(route.req_path, 'large.txt')
-    setPathInput(nextPath)
-  }, [runtime, stageId])
+    setPortText(String(port))
+    setHost(endpointHost)
+  }, [])
+
+  const diagramActivity = useMemo<ConfigDiagramActivity | null>(() => {
+    if (!current) return null
+    return {
+      target: { ...current.target },
+      response: current.response,
+      auto: current.auto,
+    }
+  }, [current])
 
   const loadPreset = useCallback(
     (text: string) => {
@@ -493,6 +557,37 @@ export function ConfigLab({ stageId, configText, onConfigTextChange }: ConfigLab
           )}
         </div>
       </div>
+
+      {valid && runtime ? (
+        <ConfigDiagram
+          runtime={runtime}
+          activity={diagramActivity}
+          onLoadRoute={loadRoute}
+          onSendRoute={sendRoute}
+          onUseEndpoint={useEndpoint}
+        />
+      ) : (
+        <section className="lab-card cfgd-card" aria-label="Runtime topology diagram">
+          <div className="lab-card-head cfgd-head">
+            <div className="cfgd-head-title">
+              <Network size={13} aria-hidden="true" />
+              <code>runtime topology</code>
+              <span className="cfgd-dynamic-tag">DYNAMIC</span>
+            </div>
+            <span className="lab-card-meta">waiting for a valid config</span>
+          </div>
+          <div className="cfgd-empty-state">
+            <AlertTriangle size={16} aria-hidden="true" />
+            <div>
+              <strong>No runtime to draw yet</strong>
+              <p>
+                Fix the JSON errors in the editor above and the topology rebuilds automatically.
+                {firstError ? ` ${formatIssue(firstError)}` : ''}
+              </p>
+            </div>
+          </div>
+        </section>
+      )}
 
       <div className="lab-tester-grid">
         <div className="lab-card lab-request-card">

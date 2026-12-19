@@ -3229,6 +3229,569 @@ kbd {
   font-size: 9px;
 }
 
+/* ---------- Config Lab runtime topology diagram ---------- */
+.cfgd-card {
+  position: relative;
+  gap: 8px;
+}
+
+.cfgd-head {
+  row-gap: 5px;
+}
+
+.cfgd-head-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text);
+}
+
+.cfgd-head-title svg {
+  flex: 0 0 auto;
+  color: var(--violet);
+}
+
+.cfgd-dynamic-tag {
+  padding: 1px 5px;
+  border: 1px solid var(--violet);
+  border-radius: 999px;
+  background: var(--violet-soft);
+  color: var(--violet);
+  font: 700 7.5px/1.4 var(--font-geist-mono), monospace;
+  letter-spacing: 0.08em;
+}
+
+.cfgd-activity {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.cfgd-live-pill {
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font: 700 8.5px/1.4 var(--font-geist-mono), monospace;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+
+.cfgd-live-pill.tone-good {
+  color: var(--good);
+  border-color: var(--good);
+  background: var(--good-soft);
+}
+
+.cfgd-live-pill.tone-warn {
+  color: var(--warn);
+  border-color: var(--warn);
+  background: var(--warn-soft);
+}
+
+.cfgd-live-pill.tone-bad {
+  color: var(--bad);
+  border-color: var(--bad);
+  background: var(--bad-soft);
+}
+
+.cfgd-live-req {
+  max-width: 230px;
+  color: var(--text);
+  font: 600 9.5px var(--font-geist-mono), monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cfgd-live-note {
+  color: var(--bad);
+  font-size: 9.5px;
+  line-height: 1.4;
+}
+
+.cfgd-scroll {
+  overflow: auto;
+  max-height: 520px;
+  border: 1px solid var(--border-soft);
+  border-radius: 7px;
+  background: var(--canvas-bg);
+}
+
+.cfgd-scroll:focus-visible {
+  outline: 2px solid var(--primary-hover);
+  outline-offset: -2px;
+}
+
+.cfgd-canvas {
+  position: relative;
+  margin: 0 auto;
+}
+
+.cfgd-band {
+  position: absolute;
+  z-index: 0;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.cfgd-edges {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 1;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.cfgd-edge-base {
+  fill: none;
+  stroke: var(--iso-edge);
+  stroke-width: 1.5;
+  opacity: 0.72;
+}
+
+.cfgd-edge-flow {
+  fill: none;
+  stroke: var(--primary-hover);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-dasharray: 3 11;
+  opacity: 0.78;
+  animation: cfgd-flow 0.85s linear infinite;
+}
+
+.edge-active .cfgd-edge-base {
+  stroke: var(--primary-hover);
+  stroke-width: 2;
+  opacity: 1;
+}
+
+.edge-active .cfgd-edge-flow {
+  stroke: var(--primary-hover);
+}
+
+.edge-good .cfgd-edge-base {
+  stroke: var(--good);
+  stroke-width: 2;
+  opacity: 1;
+}
+
+.edge-good .cfgd-edge-flow {
+  stroke: var(--good);
+}
+
+.edge-warn .cfgd-edge-base {
+  stroke: var(--warn);
+  stroke-width: 2;
+  opacity: 1;
+}
+
+.edge-warn .cfgd-edge-flow {
+  stroke: var(--warn);
+}
+
+.edge-bad .cfgd-edge-base {
+  stroke: var(--bad);
+  stroke-width: 2;
+  opacity: 1;
+}
+
+.edge-bad .cfgd-edge-flow {
+  stroke: var(--bad);
+}
+
+@keyframes cfgd-flow {
+  to {
+    stroke-dashoffset: -14;
+  }
+}
+
+.cfgd-arrow.arrow-idle {
+  fill: var(--iso-edge);
+}
+
+.cfgd-arrow.arrow-active {
+  fill: var(--primary-hover);
+}
+
+.cfgd-arrow.arrow-good {
+  fill: var(--good);
+}
+
+.cfgd-arrow.arrow-warn {
+  fill: var(--warn);
+}
+
+.cfgd-arrow.arrow-bad {
+  fill: var(--bad);
+}
+
+.cfgd-node {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  padding: 5px 7px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--cfgd-accent, var(--border));
+  border-radius: 6px;
+  background: var(--panel-elev);
+  color: var(--text);
+  text-align: left;
+  font-family: var(--font-geist-mono), monospace;
+  cursor: pointer;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease, background-color 0.12s ease;
+}
+
+.cfgd-node:hover {
+  border-color: var(--violet);
+  background: var(--panel);
+}
+
+.cfgd-node.accent-blue {
+  --cfgd-accent: var(--primary-hover);
+}
+
+.cfgd-node.accent-file {
+  --cfgd-accent: var(--good);
+}
+
+.cfgd-node.accent-redirect {
+  --cfgd-accent: var(--warn);
+}
+
+.cfgd-node.accent-proxy {
+  --cfgd-accent: var(--violet);
+}
+
+.cfgd-node.state-active {
+  border-color: var(--primary-hover);
+  box-shadow: 0 0 0 2px var(--primary-soft);
+}
+
+.cfgd-node.state-good {
+  border-color: var(--good);
+  box-shadow: 0 0 0 2px var(--good-soft);
+}
+
+.cfgd-node.state-warn {
+  border-color: var(--warn);
+  box-shadow: 0 0 0 2px var(--warn-soft);
+}
+
+.cfgd-node.state-bad {
+  border-color: var(--bad);
+  box-shadow: 0 0 0 2px var(--bad-soft);
+}
+
+.cfgd-node.state-blocked {
+  border-style: dashed;
+  border-color: var(--warn);
+  box-shadow: 0 0 0 2px var(--warn-soft);
+}
+
+.cfgd-node.is-selected {
+  z-index: 4;
+  outline: 2px solid var(--violet);
+  outline-offset: 1px;
+}
+
+.cfgd-node-top {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.cfgd-node-main {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 700 10px/1.25 var(--font-geist-mono), monospace;
+  color: var(--text);
+}
+
+.cfgd-node-sub {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 500 8.5px/1.3 var(--font-geist-mono), monospace;
+  color: var(--text-muted);
+}
+
+.cfgd-tag,
+.cfgd-badge {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  height: 14px;
+  padding: 0 4px;
+  border-radius: 3px;
+  font: 700 7.5px/1 var(--font-geist-mono), monospace;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.cfgd-tag {
+  background: var(--panel);
+  border: 1px solid var(--border-soft);
+  color: var(--text-dim);
+}
+
+.cfgd-badge.kind-blue {
+  background: var(--primary-soft);
+  color: var(--primary-hover);
+}
+
+.cfgd-badge.kind-file {
+  background: var(--good-soft);
+  color: var(--good);
+}
+
+.cfgd-badge.kind-redirect {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.cfgd-badge.kind-proxy {
+  background: var(--violet-soft);
+  color: var(--violet);
+}
+
+.cfgd-empty-route {
+  position: absolute;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  padding: 4px;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  background: var(--panel-elev);
+  color: var(--text-dim);
+  font: 600 8.5px var(--font-geist-mono), monospace;
+  text-align: center;
+}
+
+.cfgd-empty-state {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px;
+  border: 1px dashed var(--bad);
+  border-radius: 7px;
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+
+.cfgd-empty-state svg {
+  flex: 0 0 auto;
+  margin-top: 1px;
+}
+
+.cfgd-empty-state strong {
+  display: block;
+  font-size: 11px;
+}
+
+.cfgd-empty-state p {
+  margin: 3px 0 0;
+  color: var(--text-muted);
+  font-size: 10.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.cfgd-scroll-hint {
+  display: none;
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 9px;
+  line-height: 1.4;
+}
+
+.cfgd-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  font-size: 9px;
+  color: var(--text-muted);
+}
+
+.cfgd-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.cfgd-legend > span:not(.cfgd-legend-note) {
+  white-space: nowrap;
+}
+
+.cfgd-legend-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  background: var(--text-dim);
+}
+
+.cfgd-legend-dot.accent-blue {
+  background: var(--primary-hover);
+}
+
+.cfgd-legend-dot.accent-file {
+  background: var(--good);
+}
+
+.cfgd-legend-dot.accent-redirect {
+  background: var(--warn);
+}
+
+.cfgd-legend-dot.accent-proxy {
+  background: var(--violet);
+}
+
+.cfgd-legend-note {
+  margin-left: auto;
+  color: var(--text-dim);
+  font-family: var(--font-geist-mono), monospace;
+  font-size: 8.5px;
+}
+
+.cfgd-inspector {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 9px;
+  border: 1px solid var(--violet);
+  border-radius: 7px;
+  background: var(--panel);
+}
+
+.cfgd-inspector-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cfgd-inspector-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.cfgd-inspector-title strong {
+  color: var(--text);
+  font: 700 11px var(--font-geist-mono), monospace;
+  overflow-wrap: anywhere;
+}
+
+.cfgd-inspector-sub {
+  color: var(--text-muted);
+  font-size: 9.5px;
+  overflow-wrap: anywhere;
+}
+
+.cfgd-inspector-close {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  display: inline-grid;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--panel-elev);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.cfgd-inspector-close:hover {
+  border-color: var(--violet);
+  color: var(--text);
+}
+
+.cfgd-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 4px 12px;
+  margin: 0;
+}
+
+.cfgd-field {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: 6px;
+  align-items: baseline;
+}
+
+.cfgd-field dt {
+  color: var(--text-dim);
+  font: 700 8px/1.5 var(--font-geist-mono), monospace;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.cfgd-field dd {
+  margin: 0;
+  color: var(--text);
+  font: 500 9.5px/1.45 var(--font-geist-mono), monospace;
+  overflow-wrap: anywhere;
+}
+
+.cfgd-inspector-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.cfgd-action {
+  height: 25px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--panel-elev);
+  color: var(--text-muted);
+  font: 700 8.5px var(--font-geist-mono), monospace;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.cfgd-action:hover {
+  border-color: var(--violet);
+  color: var(--text);
+}
+
+.cfgd-action.primary {
+  border-color: var(--violet);
+  background: var(--violet);
+  color: #fff;
+}
+
+.cfgd-action.primary:hover {
+  filter: brightness(1.08);
+  color: #fff;
+}
+
 /* ---------- Architecture Map ---------- */
 .arch-link {
   height: 32px;
@@ -4129,6 +4692,9 @@ kbd {
   .config-lab-grid,
   .lab-tester-grid {
     grid-template-columns: 1fr;
+  }
+  .cfgd-scroll-hint {
+    display: block;
   }
   .lab-recent-row {
     grid-template-columns: 84px minmax(0, 1.2fr) minmax(0, 1fr) 52px;
