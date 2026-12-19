@@ -1,4 +1,27 @@
-import { type SimulationOutput, type StageMeta } from './stage-types'
+import {
+  type EventRow,
+  type GuidedStep,
+  type SimulationOutput,
+  type StageMeta,
+} from './stage-types'
+import {
+  DEFAULT_XPS_CONFIG,
+  buildRuntime,
+  formatBytes,
+  getVirtualEntry,
+  isIpAllowed,
+  listVirtualDirectory,
+  parseXpsConfig,
+  resolveXpsRequest,
+  type XpsRequestInput,
+  type XpsResolvedResponse,
+} from './config'
+
+/** Append an authored event and return its index for guided steps. */
+function addEvent(events: EventRow[], event: Omit<EventRow, 'index'>): number {
+  events.push({ index: events.length, ...event })
+  return events.length - 1
+}
 
 export function getDefaultSettings(stage: StageMeta): Record<string, string> {
   const out: Record<string, string> = {}
@@ -12,6 +35,8 @@ export function runSimulation(stage: StageMeta, settings: Record<string, string>
   const s = { ...getDefaultSettings(stage), ...settings }
 
   switch (stage.id) {
+    case 1:
+      return simStage1(s)
     case 6:
       return simStage6()
     case 7:
@@ -551,6 +576,453 @@ function simStage20(s: Record<string, string>): SimulationOutput {
       'lb-s0': { status: counts[0] > 0 ? 'flowing' : 'idle', tone: ipHash ? 'amber' : 'green' },
       'lb-s1': { status: counts[1] > 0 ? 'flowing' : 'idle', tone: ipHash ? 'amber' : 'green' },
       'lb-s2': { status: cDown ? 'error' : counts[2] > 0 ? 'flowing' : 'idle', tone: cDown ? 'red' : ipHash ? 'amber' : 'green' },
+    },
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Stage 1 — TCP Server (Phase 0)                                            */
+/* -------------------------------------------------------------------------- */
+
+function simStage1(s: Record<string, string>): SimulationOutput {
+  const two = s.clients === 'two'
+  const events: EventRow[] = []
+  const add = (event: Omit<EventRow, 'index'>) => addEvent(events, event)
+
+  const iSocket = add({
+    time: '0.000s',
+    source: 'tcp_server.c',
+    destination: 'kernel',
+    kind: 'SOCKET',
+    detail: 'socket(AF_INET, SOCK_STREAM, 0) → listen_sock_fd = 3',
+    size: '—',
+    tone: 'blue',
+    activeNodes: ['loop', 'sock'],
+    activeEdges: ['loop-sock'],
+    seqFrom: 'loop',
+    seqTo: 'sock',
+    seqLabel: 'socket() → fd 3',
+  })
+  const iBind = add({
+    time: '0.001s',
+    source: 'tcp_server.c',
+    destination: 'listen_sock_fd',
+    kind: 'BIND',
+    detail: 'setsockopt(SO_REUSEADDR) then bind(0.0.0.0:8080)',
+    size: '—',
+    tone: 'blue',
+    activeNodes: ['loop', 'sock'],
+    activeEdges: ['loop-sock'],
+    seqFrom: 'loop',
+    seqTo: 'sock',
+    seqLabel: 'bind(:8080)',
+  })
+  add({
+    time: '0.002s',
+    source: 'tcp_server.c',
+    destination: 'listen_sock_fd',
+    kind: 'LISTEN',
+    detail: 'listen(fd, MAX_ACCEPT_BACKLOG = 5) → port 8080 accepts connections',
+    size: '—',
+    tone: 'green',
+    activeNodes: ['loop', 'sock', 'backlog'],
+    activeEdges: ['loop-sock', 'sock-backlog'],
+    seqFrom: 'loop',
+    seqTo: 'sock',
+    seqLabel: 'listen(fd, 5)',
+  })
+  add({
+    time: '0.003s',
+    source: 'main()',
+    destination: 'accept()',
+    kind: 'WAIT',
+    detail: 'No client yet → thread parks inside blocking accept(listen_sock_fd, ...)',
+    size: '—',
+    tone: 'amber',
+    activeNodes: ['loop'],
+    activeEdges: [],
+    seqFrom: 'loop',
+    seqTo: 'loop',
+    seqLabel: 'accept() blocks',
+  })
+  add({
+    time: '0.120s',
+    source: 'netcat #1',
+    destination: 'listen_sock_fd',
+    kind: 'CONNECT',
+    detail: 'nc localhost 8080 → SYN / SYN-ACK / ACK handshake completes',
+    size: '66 B',
+    tone: 'blue',
+    activeNodes: ['client', 'sock', 'backlog'],
+    activeEdges: ['c-sock', 'sock-backlog'],
+    seqFrom: 'client',
+    seqTo: 'sock',
+    seqLabel: 'TCP handshake :8080',
+  })
+  const iAccept1 = add({
+    time: '0.121s',
+    source: 'accept()',
+    destination: 'conn_sock_fd',
+    kind: 'ACCEPT',
+    detail: 'accept() returns conn_sock_fd = 4 · client_addr = 127.0.0.1:53142',
+    size: '—',
+    tone: 'green',
+    activeNodes: ['backlog', 'loop', 'conn'],
+    activeEdges: ['backlog-loop', 'loop-conn'],
+    seqFrom: 'loop',
+    seqTo: 'conn',
+    seqLabel: 'accept() → fd 4',
+  })
+  const iRecv1 = add({
+    time: '0.140s',
+    source: 'netcat #1',
+    destination: 'conn_sock_fd',
+    kind: 'RECV',
+    detail: 'recv(4, buff, 10000, 0) reads "hello" · read_n = 5',
+    size: '5 B',
+    tone: 'amber',
+    activeNodes: ['client', 'conn', 'buf'],
+    activeEdges: ['conn-buf'],
+    seqFrom: 'client',
+    seqTo: 'conn',
+    seqLabel: 'recv() → "hello"',
+  })
+
+  let iStep4 = iRecv1
+  let iStep5 = iRecv1
+  let iStep6: number | undefined
+  let iRev1 = iRecv1
+
+  if (two) {
+    iStep4 = add({
+      time: '0.165s',
+      source: 'netcat #2',
+      destination: 'accept queue',
+      kind: 'QUEUED',
+      detail: 'Client 2 connects while main() is still serving Client 1 → handshake queued, thread busy',
+      size: '66 B',
+      tone: 'amber',
+      activeNodes: ['client', 'sock', 'backlog'],
+      activeEdges: ['c-sock', 'c-backlog', 'sock-backlog'],
+      seqFrom: 'client',
+      seqTo: 'backlog',
+      seqLabel: 'SYN waits in backlog',
+    })
+    iRev1 = add({
+      time: '0.180s',
+      source: 'buff',
+      destination: 'conn_sock_fd',
+      kind: 'STRREV',
+      detail: 'strrev(buff) reverses in place → "olleh" (Client 2 still queued)',
+      size: '5 B',
+      tone: 'violet',
+      activeNodes: ['conn', 'buf'],
+      activeEdges: ['conn-buf'],
+      seqFrom: 'conn',
+      seqTo: 'buf',
+      seqLabel: 'strrev("hello")',
+    })
+    iStep5 = add({
+      time: '0.195s',
+      source: 'conn_sock_fd',
+      destination: 'netcat #1',
+      kind: 'SEND',
+      detail: 'send(4, "olleh", 5, 0) → reply delivered to Client 1',
+      size: '5 B',
+      tone: 'violet',
+      activeNodes: ['conn', 'client', 'buf'],
+      activeEdges: ['conn-client'],
+      seqFrom: 'conn',
+      seqTo: 'client',
+      seqLabel: 'send("olleh")',
+    })
+    add({
+      time: '0.210s',
+      source: 'conn_sock_fd',
+      destination: 'accept()',
+      kind: 'CLOSE',
+      detail: 'Client 1 disconnects → recv() returns 0 → close(4), loop calls accept() again',
+      size: '—',
+      tone: 'blue',
+      activeNodes: ['loop', 'conn', 'backlog'],
+      activeEdges: ['loop-conn', 'backlog-loop'],
+      seqFrom: 'conn',
+      seqTo: 'loop',
+      seqLabel: 'close(fd 4)',
+    })
+    iStep6 = add({
+      time: '0.212s',
+      source: 'accept()',
+      destination: 'conn_sock_fd',
+      kind: 'ACCEPT',
+      detail: 'accept() immediately returns conn_sock_fd = 5 for the queued Client 2',
+      size: '—',
+      tone: 'green',
+      activeNodes: ['backlog', 'loop', 'conn'],
+      activeEdges: ['backlog-loop', 'loop-conn'],
+      seqFrom: 'loop',
+      seqTo: 'conn',
+      seqLabel: 'accept() → fd 5',
+    })
+    add({
+      time: '0.230s',
+      source: 'netcat #2',
+      destination: 'conn_sock_fd',
+      kind: 'RECV',
+      detail: 'recv(5, buff, 10000, 0) reads "world" · read_n = 5',
+      size: '5 B',
+      tone: 'amber',
+      activeNodes: ['client', 'conn', 'buf'],
+      activeEdges: ['conn-buf'],
+      seqFrom: 'client',
+      seqTo: 'conn',
+      seqLabel: 'recv() → "world"',
+    })
+    add({
+      time: '0.245s',
+      source: 'buff',
+      destination: 'conn_sock_fd',
+      kind: 'STRREV',
+      detail: 'strrev(buff) reverses in place → "dlrow"',
+      size: '5 B',
+      tone: 'violet',
+      activeNodes: ['conn', 'buf'],
+      activeEdges: ['conn-buf'],
+      seqFrom: 'conn',
+      seqTo: 'buf',
+      seqLabel: 'strrev("world")',
+    })
+    iStep6 = add({
+      time: '0.260s',
+      source: 'conn_sock_fd',
+      destination: 'netcat #2',
+      kind: 'SEND',
+      detail: 'send(5, "dlrow", 5, 0) → Client 2 finally gets its reply; close(5)',
+      size: '5 B',
+      tone: 'green',
+      activeNodes: ['conn', 'client', 'buf'],
+      activeEdges: ['conn-client'],
+      seqFrom: 'conn',
+      seqTo: 'client',
+      seqLabel: 'send("dlrow")',
+    })
+  } else {
+    iRev1 = add({
+      time: '0.160s',
+      source: 'buff',
+      destination: 'conn_sock_fd',
+      kind: 'STRREV',
+      detail: 'strrev(buff) swaps characters in place → "olleh"',
+      size: '5 B',
+      tone: 'violet',
+      activeNodes: ['conn', 'buf'],
+      activeEdges: ['conn-buf'],
+      seqFrom: 'conn',
+      seqTo: 'buf',
+      seqLabel: 'strrev("hello")',
+    })
+    iStep5 = add({
+      time: '0.175s',
+      source: 'conn_sock_fd',
+      destination: 'netcat #1',
+      kind: 'SEND',
+      detail: 'send(4, "olleh", 5, 0) → client receives the reversed string',
+      size: '5 B',
+      tone: 'violet',
+      activeNodes: ['conn', 'client', 'buf'],
+      activeEdges: ['conn-client'],
+      seqFrom: 'conn',
+      seqTo: 'client',
+      seqLabel: 'send("olleh")',
+    })
+    add({
+      time: '0.190s',
+      source: 'conn_sock_fd',
+      destination: 'accept()',
+      kind: 'CLOSE',
+      detail: 'Client disconnects → recv() returns 0 → close(4) and loop back to accept()',
+      size: '—',
+      tone: 'blue',
+      activeNodes: ['loop', 'conn'],
+      activeEdges: ['loop-conn'],
+      seqFrom: 'conn',
+      seqTo: 'loop',
+      seqLabel: 'close(fd 4)',
+    })
+  }
+
+  const steps: GuidedStep[] = two
+    ? [
+        {
+          id: 's1-1',
+          shortLabel: 'Socket',
+          badge: 'SETUP',
+          badgeTone: 'blue',
+          title: 'socket → bind → listen on :8080',
+          body: 'socket() creates an IPv4 TCP endpoint, SO_REUSEADDR avoids TIME_WAIT bind errors, bind() attaches 0.0.0.0:8080, and listen(fd, 5) opens the kernel accept queue.',
+          eventIndex: iSocket,
+        },
+        {
+          id: 's1-2',
+          shortLabel: 'Block',
+          badge: 'BLOCK',
+          badgeTone: 'amber',
+          title: 'accept() sleeps until a client connects',
+          body: 'accept() is a blocking syscall: the only thread stops at this line until netcat #1 finishes the TCP handshake and lands in the accept queue.',
+          eventIndex: 3,
+        },
+        {
+          id: 's1-3',
+          shortLabel: 'Accept',
+          badge: 'FD 4',
+          badgeTone: 'green',
+          title: 'Client 1 gets its own socket',
+          body: 'accept() returns a brand new descriptor (conn_sock_fd = 4). The listening socket stays open on :8080, while fd 4 is dedicated to Client 1.',
+          eventIndex: iAccept1,
+        },
+        {
+          id: 's1-4',
+          shortLabel: 'Queue',
+          badge: 'BACKLOG',
+          badgeTone: 'amber',
+          title: 'Client 2 completes its handshake — then waits',
+          body: 'The kernel accepts netcat #2 into the backlog queue, but main() is single-threaded and still working on Client 1. No accept() runs until Client 1 is finished.',
+          eventIndex: iStep4,
+        },
+        {
+          id: 's1-5',
+          shortLabel: 'Reply 1',
+          badge: 'SEND',
+          badgeTone: 'violet',
+          title: 'Reverse Client 1 and send it back',
+          body: 'recv() copies "hello" into buff, strrev() swaps it to "olleh", and send() writes it back on fd 4. Only after close(4) does the loop call accept() again.',
+          eventIndex: iStep5,
+        },
+        {
+          id: 's1-6',
+          shortLabel: 'Sequential',
+          badge: 'FD 5',
+          badgeTone: 'green',
+          title: 'Client 2 is finally accepted',
+          body: 'accept() returns immediately with fd 5 because Client 2 was already waiting. "world" becomes "dlrow" and gets sent back — one blocking request at a time.',
+          eventIndex: iStep6 ?? iStep5,
+          callout: 'Stage 8 replaces this blocking loop with non-blocking sockets and epoll.',
+        },
+      ]
+    : [
+        {
+          id: 's1-1',
+          shortLabel: 'Socket',
+          badge: 'SETUP',
+          badgeTone: 'blue',
+          title: 'socket → bind → listen on :8080',
+          body: 'socket() creates an IPv4 TCP endpoint, SO_REUSEADDR avoids TIME_WAIT bind errors, bind() attaches 0.0.0.0:8080, and listen(fd, 5) opens the kernel accept queue.',
+          eventIndex: iSocket,
+        },
+        {
+          id: 's1-2',
+          shortLabel: 'Block',
+          badge: 'BLOCK',
+          badgeTone: 'amber',
+          title: 'accept() sleeps until a client connects',
+          body: 'accept() is a blocking syscall: the single thread stops at this line until a client completes the TCP handshake. Nothing else can run while it waits.',
+          eventIndex: 3,
+        },
+        {
+          id: 's1-3',
+          shortLabel: 'Accept',
+          badge: 'FD 4',
+          badgeTone: 'green',
+          title: 'Client gets its own socket',
+          body: 'netcat connects to localhost:8080. accept() wakes and returns conn_sock_fd = 4, a new descriptor dedicated to this client while the listening socket stays open.',
+          eventIndex: iAccept1,
+        },
+        {
+          id: 's1-4',
+          shortLabel: 'Reverse',
+          badge: 'RECV',
+          badgeTone: 'violet',
+          title: 'recv() into buff, then strrev()',
+          body: 'recv(4, buff, 10000, 0) reads "hello" and returns read_n = 5. strrev(buff) swaps the characters in place, turning it into "olleh".',
+          eventIndex: iRev1,
+        },
+        {
+          id: 's1-5',
+          shortLabel: 'Send',
+          badge: 'SEND',
+          badgeTone: 'violet',
+          title: 'send() writes the reversed bytes back',
+          body: 'send(4, buff, 5, 0) delivers "olleh" to the client. When netcat disconnects, recv() returns 0, the server closes fd 4, and loops back to accept().',
+          eventIndex: iStep5,
+          callout: 'Switch the control to "Second client waits" and watch the backlog in action.',
+        },
+      ]
+
+  return {
+    impactTitle: two
+      ? 'Client 2 waits in the accept queue'
+      : 'One blocking thread, one client at a time',
+    impactSummary: two
+      ? 'While main() is inside recv() / strrev() / send() for Client 1, Client 2 has already completed its handshake but sits unaccepted in the backlog. Only after close(4) does accept() return fd 5.'
+      : 'socket(), bind(), and listen() open port 8080. accept() blocks until netcat connects, then recv() reads "hello", strrev() reverses it to "olleh", and send() returns it.',
+    impactTone: two ? 'amber' : 'blue',
+    metrics: [
+      {
+        id: 'port',
+        label: 'LISTEN PORT',
+        value: '8080',
+        sub: 'INADDR_ANY (0.0.0.0)',
+        tone: 'blue',
+        provenance: 'model',
+        provenanceNote: 'PORT 8080 and MAX_ACCEPT_BACKLOG 5 are defined in phase_0/tcp_server.c.',
+      },
+      {
+        id: 'mode',
+        label: 'ACCEPT MODE',
+        value: 'Blocking',
+        sub: 'one thread, one request',
+        tone: 'amber',
+        provenance: 'model',
+        provenanceNote: 'accept(), recv(), and send() all block until they make progress.',
+      },
+      {
+        id: 'backlog',
+        label: 'ACCEPT BACKLOG',
+        value: two ? '1 queued' : '0 queued',
+        sub: 'MAX_ACCEPT_BACKLOG = 5',
+        tone: two ? 'amber' : 'green',
+        provenance: 'derived',
+        provenanceNote: 'listen(fd, 5) lets the kernel hold pending connections while accept() is busy.',
+      },
+      {
+        id: 'served',
+        label: 'CLIENTS SERVED',
+        value: two ? '2' : '1',
+        sub: two ? 'sequentially, never parallel' : 'netcat round trip',
+        tone: 'green',
+        provenance: 'simulated',
+        provenanceNote: 'Illustrative trace of the Stage 1 reverse-string server.',
+      },
+    ],
+    events,
+    steps,
+    nodeStates: {
+      client: { status: 'active', badge: two ? '2 netcat clients' : 'netcat :53142' },
+      sock: { status: 'healthy', badge: 'listening :8080' },
+      backlog: { status: two ? 'busy' : 'idle', badge: two ? 'Client 2 queued' : 'empty' },
+      loop: { status: 'busy', badge: two ? 'sequential' : 'in accept()' },
+      conn: { status: 'healthy', badge: two ? 'fd 4 → fd 5' : 'conn_sock_fd = 4' },
+      buf: { status: 'active', badge: 'strrev() in place' },
+    },
+    edgeStates: {
+      'c-sock': { status: 'flowing', tone: 'blue' },
+      'c-backlog': { status: two ? 'stalled' : 'idle', tone: 'amber' },
+      'sock-backlog': { status: two ? 'flowing' : 'idle', tone: 'blue' },
+      'backlog-loop': { status: 'flowing', tone: 'green' },
+      'loop-sock': { status: 'flowing', tone: 'blue' },
+      'loop-conn': { status: 'flowing', tone: 'green' },
+      'conn-buf': { status: 'flowing', tone: 'amber' },
+      'conn-client': { status: 'flowing', tone: 'violet' },
     },
   }
 }

@@ -2,6 +2,155 @@ import { type StageMeta, validateStages } from './stage-types'
 
 const rawStages: StageMeta[] = [
   {
+    id: 1,
+    phase: 0,
+    phaseLabel: 'Phase 0 · TCP Foundations',
+    title: 'TCP Server',
+    shortTitle: 'TCP Server',
+    subtitle: 'socket → bind → listen → accept → recv → strrev → send on port 8080.',
+    description:
+      'Stage 1 builds eXpServer\'s first server from raw POSIX sockets in phase_0/tcp_server.c. A listening socket is bound to port 8080 and parked in accept(); when netcat connects, recv() reads "hello", strrev() reverses it in place to "olleh", and send() returns it. Everything is blocking and single-threaded.',
+    bigIdea: 'One listening socket, one client at a time: the kernel queues pending handshakes until accept() asks for them.',
+    port: '8080',
+    docUrl: 'https://expserver.github.io/roadmap/phase-0/stage-1.html',
+    badge: 'LIVE CONTROLS',
+    concepts: ['socket()', 'bind()', 'listen()', 'accept()', 'recv() / send()', 'strrev()'],
+    learnItems: [
+      'How socket(), bind(), and listen() turn a file descriptor into a passive TCP listener on port 8080',
+      'Why accept() blocks the only thread until a client completes the handshake',
+      'How recv(), in-place strrev(), and send() reverse "hello" into "olleh"',
+      'What happens to a second client while the server is still busy with the first',
+    ],
+    keyFiles: ['phase_0/tcp_server.c'],
+    nodes: [
+      {
+        id: 'client',
+        label: 'netcat Client',
+        sublabel: '127.0.0.1:53142',
+        kind: 'client',
+        x: 115,
+        y: 205,
+        pos3d: [-3.9, 0, 0.1],
+        role: 'Runs `nc localhost 8080`, sends "hello", and prints the reversed reply.',
+      },
+      {
+        id: 'sock',
+        label: 'listen_sock_fd',
+        sublabel: 'socket :8080',
+        kind: 'listener',
+        x: 320,
+        y: 95,
+        pos3d: [-1.8, 1.4, -0.4],
+        role: 'socket() + bind(0.0.0.0:8080) + listen(fd, 5); stays open for the whole run.',
+      },
+      {
+        id: 'backlog',
+        label: 'Accept Queue',
+        sublabel: 'MAX_ACCEPT_BACKLOG 5',
+        kind: 'buffer',
+        x: 330,
+        y: 310,
+        pos3d: [-1.7, -1.35, 0.5],
+        role: 'Kernel queue of completed handshakes waiting for accept() to ask for them.',
+      },
+      {
+        id: 'loop',
+        label: 'main()',
+        sublabel: 'single blocking thread',
+        kind: 'loop',
+        x: 545,
+        y: 195,
+        pos3d: [0.2, 0.05, 0],
+        structName: 'tcp_server.c main()',
+        role: 'Calls accept(), recv(), strrev(), send(), then closes conn_sock_fd — one client at a time.',
+      },
+      {
+        id: 'conn',
+        label: 'conn_sock_fd',
+        sublabel: 'accept() → fd 4',
+        kind: 'server',
+        x: 770,
+        y: 100,
+        pos3d: [2.6, 1.3, -0.4],
+        role: 'Per-client socket returned by accept(); fd 4 for Client 1, fd 5 for Client 2.',
+      },
+      {
+        id: 'buf',
+        label: 'char buff[10000]',
+        sublabel: 'strrev() in place',
+        kind: 'buffer',
+        x: 770,
+        y: 310,
+        pos3d: [2.6, -1.2, 0.5],
+        structName: 'char buff[BUFF_SIZE]',
+        role: 'recv() writes "hello" into buff; strrev() swaps ends in place to "olleh".',
+      },
+    ],
+    edges: [
+      { id: 'c-sock', from: 'client', to: 'sock', label: 'TCP connect :8080' },
+      { id: 'c-backlog', from: 'client', to: 'backlog', label: 'handshake queued', dashed: true },
+      { id: 'sock-backlog', from: 'sock', to: 'backlog', label: 'accept queue' },
+      { id: 'backlog-loop', from: 'backlog', to: 'loop', label: 'accept() wakes' },
+      { id: 'loop-sock', from: 'loop', to: 'sock', label: 'socket/bind/listen', dashed: true },
+      { id: 'loop-conn', from: 'loop', to: 'conn', label: 'returns conn_sock_fd' },
+      { id: 'conn-buf', from: 'conn', to: 'buf', label: 'recv() / strrev()', bidirectional: true },
+      { id: 'conn-client', from: 'conn', to: 'client', label: 'send("olleh")' },
+    ],
+    controls: [
+      {
+        id: 'clients',
+        label: 'Client arrivals',
+        description:
+          'Keep one netcat client, or let a second connect while main() is still busy with the first.',
+        options: [
+          { value: 'one', label: 'One client' },
+          { value: 'two', label: 'Second client waits' },
+        ],
+        defaultValue: 'one',
+      },
+    ],
+    presets: [
+      {
+        id: 'single',
+        label: 'Single netcat client',
+        tone: 'good',
+        outcome: '"hello" → "olleh" in one blocking pass',
+        values: { clients: 'one' },
+      },
+      {
+        id: 'two',
+        label: 'Second client waits',
+        tone: 'warn',
+        outcome: 'Client 2 sits in the accept queue until close(4)',
+        values: { clients: 'two' },
+      },
+    ],
+    legend: [
+      { label: 'socket / connect', tone: 'blue' },
+      { label: 'accept / wake', tone: 'green' },
+      { label: 'buffered bytes', tone: 'amber' },
+      { label: 'strrev / send', tone: 'violet' },
+    ],
+    snippet: {
+      filename: 'phase_0/tcp_server.c',
+      caption: 'A blocking string-reversing server on port 8080 — the starting point of eXpServer.',
+      code: `#define PORT 8080
+#define BUFF_SIZE 10000
+#define MAX_ACCEPT_BACKLOG 5
+
+int listen_sock_fd = socket(AF_INET, SOCK_STREAM, 0);
+setsockopt(listen_sock_fd, SOL_SOCKET, SO_REUSEADDR, &enable, sizeof(int));
+bind(listen_sock_fd, (struct sockaddr *)&server_addr, sizeof(server_addr));
+listen(listen_sock_fd, MAX_ACCEPT_BACKLOG);
+
+int conn_sock_fd = accept(listen_sock_fd,
+    (struct sockaddr *)&client_addr, &client_addr_len);
+ssize_t read_n = recv(conn_sock_fd, buff, sizeof(buff), 0);
+strrev(buff);
+send(conn_sock_fd, buff, read_n, 0);`,
+    },
+  },
+  {
     id: 6,
     phase: 1,
     phaseLabel: 'Phase 1 · Core Architecture',
