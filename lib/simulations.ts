@@ -56,6 +56,8 @@ export function runSimulation(stage: StageMeta, settings: Record<string, string>
       return simStage13(s)
     case 15:
       return simStage15(s)
+    case 16:
+      return simStage16(s)
     case 20:
       return simStage20(s)
     default:
@@ -1334,6 +1336,474 @@ function simStage15(s: Record<string, string>): SimulationOutput {
       'headers-ser': { status: 'flowing', tone: 'blue' },
       'ser-out': { status: 'flowing', tone: 'amber' },
       'out-client': { status: 'flowing', tone: 'green' },
+    },
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Stage 16 — Config Module (Phase 2)                                        */
+/* -------------------------------------------------------------------------- */
+
+function hostForSample(hostnames: string[]): string | undefined {
+  if (hostnames.length === 0) return undefined
+  const first = hostnames[0].trim()
+  if (first.startsWith('*.')) return `app${first.slice(1)}`
+  return first
+}
+
+function simStage16(s: Record<string, string>): SimulationOutput {
+  const text = s.configText ?? DEFAULT_XPS_CONFIG
+  const parsed = parseXpsConfig(text)
+
+  if (!parsed.ok || !parsed.config) {
+    const first = parsed.errors[0] ?? { path: 'xps_config.json', message: 'invalid configuration' }
+    const where = first.line ? ` (line ${first.line}, column ${first.column ?? 1})` : ''
+    const events: EventRow[] = []
+    addEvent(events, {
+      time: '0.000s',
+      source: 'xps_config_create()',
+      destination: 'Parson',
+      kind: 'PARSE',
+      detail: `json_parse_file() failed at ${first.path}${where} — ${first.message}`,
+      size: '—',
+      tone: 'red',
+      activeNodes: ['config'],
+      activeEdges: [],
+      seqFrom: 'config',
+      seqTo: 'config',
+      seqLabel: 'parse error',
+    })
+    addEvent(events, {
+      time: '0.001s',
+      source: 'main()',
+      destination: 'xps_core_create()',
+      kind: 'ABORT',
+      detail: 'xps_config_create() returned NULL → no listeners are bound and no cores start. Fix the JSON in the Config Lab.',
+      size: '—',
+      tone: 'red',
+      activeNodes: ['servers', 'config'],
+      activeEdges: ['servers-config'],
+      seqFrom: 'config',
+      seqTo: 'servers',
+      seqLabel: 'startup aborted',
+    })
+    return {
+      impactTitle: 'xps_config.json failed to parse — nothing started',
+      impactSummary: `${first.path}${where}: ${first.message}. xps_config_create() returns NULL, so no listeners are bound and no cores run. Open the Config Lab below, fix the JSON, and the runtime rebuilds live.`,
+      impactTone: 'red',
+      metrics: [
+        { id: 'config', label: 'xps_config.json', value: 'INVALID', sub: `${first.path}${where}`, tone: 'red', provenance: 'derived', provenanceNote: 'JSON parse / schema validation error reported by the Config Lab parser.' },
+        { id: 'servers', label: 'SERVERS', value: '0', unit: 'servers', sub: 'xps_config_create() returned NULL', tone: 'neutral', provenance: 'derived', provenanceNote: 'No server blocks exist when parsing fails.' },
+        { id: 'routes', label: 'ROUTES', value: '0', unit: 'routes', sub: 'nothing to dispatch', tone: 'neutral', provenance: 'derived', provenanceNote: 'No routes are built when parsing fails.' },
+        { id: 'upstreams', label: 'UPSTREAMS', value: '0', sub: 'no reverse_proxy routes', tone: 'neutral', provenance: 'derived', provenanceNote: 'No upstreams are built when parsing fails.' },
+      ],
+      events,
+      steps: [
+        {
+          id: 's16-err-1',
+          shortLabel: 'Parse error',
+          badge: 'PARSE',
+          badgeTone: 'red',
+          title: 'Parson rejects xps_config.json',
+          body: `${first.path}${where}: ${first.message}. xps_config_create() logs the error and returns NULL before any listener or core is created.`,
+          eventIndex: 0,
+        },
+        {
+          id: 's16-err-2',
+          shortLabel: 'Fix JSON',
+          badge: 'LAB',
+          badgeTone: 'amber',
+          title: 'Nothing starts until the JSON is valid',
+          body: 'No port is bound and no request can be served. Edit the JSON in the Config Lab below — the parser reports the exact field path, and valid JSON immediately rebuilds listeners, routes, and this trace.',
+          eventIndex: 1,
+          callout: 'Try deleting a trailing comma or a closing brace in the Config Lab editor.',
+        },
+      ],
+      nodeStates: {
+        client: { status: 'idle', badge: 'not connected' },
+        servers: { status: 'error', badge: '0 listeners bound' },
+        config: { status: 'error', badge: 'parse failed' },
+        file: { status: 'idle', badge: 'not configured' },
+        redirect: { status: 'idle', badge: 'not configured' },
+        upstream: { status: 'idle', badge: 'not configured' },
+      },
+      edgeStates: {
+        'c-servers': { status: 'idle' },
+        'servers-config': { status: 'error', tone: 'red' },
+        'config-file': { status: 'idle' },
+        'config-redirect': { status: 'idle' },
+        'config-upstream': { status: 'idle' },
+      },
+    }
+  }
+
+  const runtime = buildRuntime(parsed.config)
+  let fileRoutes = 0
+  let redirectRoutes = 0
+  let proxyRoutes = 0
+  for (const server of runtime.servers) {
+    for (const route of server.routes) {
+      if (route.type === 'file_serve') fileRoutes += 1
+      else if (route.type === 'redirect') redirectRoutes += 1
+      else proxyRoutes += 1
+    }
+  }
+
+  interface SampleSpec {
+    port: number
+    host?: string
+    path: string
+    clientIp: string
+  }
+  const samples: SampleSpec[] = []
+  let routesAdded = 0
+  outer: for (const server of runtime.servers) {
+    const port = server.listeners[0]?.port
+    if (port === undefined) continue
+    const host = hostForSample(server.hostnames)
+    for (const route of server.routes) {
+      if (routesAdded >= 5) break outer
+      samples.push({ port, host, path: route.req_path, clientIp: '127.0.0.1' })
+      routesAdded += 1
+    }
+  }
+  const probingServer = runtime.servers.find((server) => server.listeners.length > 0)
+  if (probingServer) {
+    samples.push({
+      port: probingServer.listeners[0].port,
+      host: hostForSample(probingServer.hostnames),
+      path: '/does-not-exist',
+      clientIp: '127.0.0.1',
+    })
+  }
+
+  const events: EventRow[] = []
+  let clock = 0
+  const nextTime = () => {
+    const value = clock
+    clock += 0.012
+    return `${value.toFixed(3)}s`
+  }
+
+  let fileHits = 0
+  let redirectHits = 0
+  let proxyHits = 0
+
+  samples.forEach((sample) => {
+    addEvent(events, {
+      time: nextTime(),
+      source: 'HTTP Client',
+      destination: `listener :${sample.port}`,
+      kind: 'REQUEST',
+      detail: `GET ${sample.path} HTTP/1.1${sample.host ? ` · Host: ${sample.host}` : ''} → port ${sample.port} from ${sample.clientIp}`,
+      size: '—',
+      tone: 'blue',
+      activeNodes: ['client', 'servers'],
+      activeEdges: ['c-servers'],
+      seqFrom: 'client',
+      seqTo: 'servers',
+      seqLabel: `GET ${sample.path}`,
+    })
+
+    const res: XpsResolvedResponse = resolveXpsRequest(
+      runtime,
+      {
+        port: sample.port,
+        host: sample.host,
+        path: sample.path,
+        clientIp: sample.clientIp,
+        acceptEncoding: 'gzip',
+      },
+      { directoryBrowsing: false },
+    )
+
+    const routeType = res.matched?.route.type
+    if (routeType === 'file_serve') fileHits += 1
+    else if (routeType === 'redirect') redirectHits += 1
+    else if (routeType === 'reverse_proxy') proxyHits += 1
+
+    res.trace.forEach((step) => {
+      let source = 'xps_config_lookup()'
+      let destination = 'xps_config_lookup()'
+      let activeNodes: string[] = ['config']
+      let activeEdges: string[] = []
+      let seqFrom: string | undefined
+      let seqTo: string | undefined
+      let seqLabel: string | undefined
+
+      if (step.id === 'listener') {
+        activeNodes = ['servers', 'config']
+        activeEdges = ['c-servers', 'servers-config']
+        seqFrom = 'client'
+        seqTo = 'servers'
+        seqLabel = `port ${sample.port}`
+      } else if (step.id === 'hostname') {
+        activeNodes = ['servers', 'config']
+        activeEdges = ['servers-config']
+        seqFrom = 'servers'
+        seqTo = 'config'
+        seqLabel = `Host: ${sample.host ?? 'localhost'}`
+      } else if (step.id === 'route') {
+        activeNodes = ['config']
+        activeEdges = ['servers-config']
+        seqFrom = 'servers'
+        seqTo = 'config'
+        seqLabel = 'longest prefix'
+      } else if (step.id === 'policy') {
+        activeNodes = ['config']
+        activeEdges = ['servers-config']
+        destination = 'IP policy'
+      } else if (step.id === 'action') {
+        source = 'session_process_request()'
+        if (routeType === 'redirect') {
+          activeNodes = ['config', 'redirect']
+          activeEdges = ['config-redirect']
+          destination = 'redirect'
+          seqFrom = 'config'
+          seqTo = 'redirect'
+          const location = res.headers.find(([key]) => key === 'Location')?.[1] ?? ''
+          seqLabel = `Location: ${location}`
+        } else {
+          activeNodes = ['config', 'upstream']
+          activeEdges = ['config-upstream']
+          destination = `upstream ${res.upstream?.target ?? '?'}`
+          seqFrom = 'config'
+          seqTo = 'upstream'
+          seqLabel = res.upstream ? `→ ${res.upstream.target}` : 'reverse_proxy'
+        }
+      } else if (step.id === 'file' || step.id === 'directory' || step.id === 'gzip') {
+        source = 'session_process_request()'
+        activeNodes = ['config', 'file']
+        activeEdges = ['config-file']
+        destination = step.id === 'file' ? 'file_serve' : step.id === 'directory' ? 'xps_directory_browsing()' : 'xps_gzip_t'
+        if (step.id === 'file') {
+          seqFrom = 'config'
+          seqTo = 'file'
+          seqLabel = 'file_path'
+        } else if (step.id === 'directory') {
+          seqFrom = 'config'
+          seqTo = 'file'
+          seqLabel = 'dir_path fallback'
+        }
+      } else if (step.id === 'response') {
+        const branch =
+          res.error || !res.matched
+            ? 'config'
+            : res.matched.route.type === 'redirect'
+              ? 'redirect'
+              : res.matched.route.type === 'reverse_proxy'
+                ? 'upstream'
+                : 'file'
+        source = res.error ? 'xps_session' : 'client_sink'
+        destination = 'HTTP Client'
+        activeNodes = res.error ? ['config', 'client'] : [branch, 'client']
+        activeEdges = []
+        seqFrom = branch
+        seqTo = 'client'
+        seqLabel = `${res.status} ${res.reason}`
+      }
+
+      const event: Omit<EventRow, 'index'> = {
+        time: nextTime(),
+        source,
+        destination,
+        kind: step.label,
+        detail: step.detail,
+        size: step.id === 'response' ? formatBytes(res.wireBytes) : '—',
+        tone: step.tone,
+        activeNodes,
+        activeEdges,
+      }
+      if (seqFrom && seqTo) {
+        event.seqFrom = seqFrom
+        event.seqTo = seqTo
+        event.seqLabel = seqLabel
+      }
+      addEvent(events, event)
+    })
+  })
+
+  const steps: GuidedStep[] = []
+  const listenerIdx = events.findIndex((event) => event.kind === 'LISTENER')
+  if (listenerIdx >= 0) {
+    const ports = Array.from(new Set(runtime.listeners.map((listener) => `:${listener.port}`))).join(' ')
+    steps.push({
+      id: 's16-1',
+      shortLabel: 'Listener',
+      badge: 'LOOKUP',
+      badgeTone: 'blue',
+      title: 'Listeners come straight from xps_config.json',
+      body: `Parson parsed ${runtime.servers.length} server block${runtime.servers.length === 1 ? '' : 's'} and ${runtime.listeners.length} listener${runtime.listeners.length === 1 ? '' : 's'} (${ports}). xps_config_lookup() first narrows to servers that listen on the client's port — before any route is considered.`,
+      callout: 'This Config Lab is live: edit xps_config.json below and the runtime cards, request tester, and this trace rebuild on every keystroke.',
+      eventIndex: listenerIdx,
+    })
+  }
+  const routeIdx = events.findIndex((event) => event.kind === 'ROUTE')
+  if (routeIdx >= 0) {
+    steps.push({
+      id: 's16-2',
+      shortLabel: 'Prefix',
+      badge: 'ROUTE',
+      badgeTone: 'violet',
+      title: 'The longest req_path prefix wins',
+      body: 'After matching the listener port and Host header, every route is tested with str_starts_with(pathname, req_path). The longest matching prefix is selected, so "/api" beats "/" for /api/users while /index.html falls back to "/".',
+      eventIndex: routeIdx,
+    })
+  }
+  const fileIdx = events.findIndex((event) => event.kind === 'FILE' || event.kind === 'DIRECTORY')
+  if (fileIdx >= 0) {
+    const isDir = events[fileIdx].kind === 'DIRECTORY'
+    steps.push({
+      id: 's16-3',
+      shortLabel: isDir ? 'No index' : 'file_serve',
+      badge: isDir ? '404' : 'FILE',
+      badgeTone: isDir ? 'red' : 'green',
+      title: isDir
+        ? 'A directory without an index file falls through to 404'
+        : 'REQ_FILE_SERVE streams the resolved file',
+      body: isDir
+        ? 'xps_config_lookup() sees is_dir(resource_path) but none of the route index files exist, so it only sets dir_path. Stage 16 has no directory browsing yet — session returns 404 Not Found. Stage 17 adds xps_directory_browsing() to turn this into an HTML listing.'
+        : 'lookup->file_path points at the requested file (or an index file found inside the directory). session_process_request() opens it with xps_file_create(), adds a Content-Type from xps_mime.c, and pipes its bytes to the client with 200 OK.',
+      eventIndex: fileIdx,
+    })
+  }
+  const redirectIdx = events.findIndex((event) => event.kind === 'REDIRECT')
+  if (redirectIdx >= 0) {
+    steps.push({
+      id: 's16-4',
+      shortLabel: 'Redirect',
+      badge: '3xx',
+      badgeTone: 'amber',
+      title: 'REQ_REDIRECT answers with a status code + Location',
+      body: 'The session creates an xps_http_res with the configured http_status_code (for example 302 Found), adds Location: redirect_url, serializes it, and queues it in to_client_buff. No file or upstream is touched.',
+      eventIndex: redirectIdx,
+    })
+  }
+  const proxyIdx = events.findIndex((event) => event.kind === 'ROUND_ROBIN' || event.kind === 'IP_HASH')
+  if (proxyIdx >= 0) {
+    const isHash = events[proxyIdx].kind === 'IP_HASH'
+    steps.push({
+      id: 's16-5',
+      shortLabel: 'Proxy',
+      badge: 'PROXY',
+      badgeTone: 'violet',
+      title: isHash ? 'REQ_REVERSE_PROXY with ip_hash' : 'REQ_REVERSE_PROXY picks an upstream',
+      body: isHash
+        ? 'ip_hash folds the client IP with inet_pton() and selects upstreams[hash % N], so the same client keeps landing on the same backend. The session opens an xps_upstream to that host:port and pipes bytes both ways.'
+        : 'Each reverse_proxy request uses route->_round_robin_counter++ % upstreams.length to pick the next host:port. The session connects a fresh xps_upstream to it, forwards the request, and streams the upstream response back through to_client_buff.',
+      eventIndex: proxyIdx,
+    })
+  }
+  const errorRespIdx = events.findIndex((event) => event.kind === 'RESPONSE' && event.tone === 'red')
+  if (errorRespIdx >= 0) {
+    const detail = events[errorRespIdx].detail
+    const isForbidden = detail.includes('403')
+    steps.push({
+      id: 's16-6',
+      shortLabel: isForbidden ? '403' : '404',
+      badge: isForbidden ? '403' : '404',
+      badgeTone: 'red',
+      title: isForbidden ? 'The route rejected the client → 403 Forbidden' : 'No matching route → 404 Not Found',
+      body: isForbidden
+        ? 'The path matched a route, but its IP whitelist / blacklist rejected the client. session_process_request() short-circuits with 403 Forbidden before opening any file or upstream.'
+        : 'xps_config_lookup() found no route whose req_path is a prefix of the pathname (or the resolved directory had no index), so it returns E_NOTFOUND. session_process_request() turns that lookup failure into a 404 Not Found response.',
+      eventIndex: errorRespIdx,
+    })
+  }
+  if (steps.length === 0) {
+    steps.push({
+      id: 's16-1',
+      shortLabel: 'Request',
+      badge: 'LOOKUP',
+      badgeTone: 'blue',
+      title: 'xps_config_lookup() processed the first request',
+      body: 'The runtime was built from xps_config.json and the first request was resolved through listener, hostname, and route matching.',
+      eventIndex: 0,
+    })
+  }
+
+  const listenerPorts = Array.from(new Set(runtime.listeners.map((listener) => `:${listener.port}`))).join(' ')
+  const warnings = parsed.warnings
+  const warningNote =
+    warnings.length > 0
+      ? `Warnings: ${warnings.slice(0, 2).map((warning) => `${warning.path} ${warning.message}`).join('; ')}`
+      : 'Parsed cleanly with Parson; no warnings.'
+
+  return {
+    impactTitle:
+      runtime.routeCount === 0
+        ? 'No routes configured — every request answers 404'
+        : `${runtime.servers.length} server${runtime.servers.length === 1 ? '' : 's'} · ${runtime.listeners.length} listener${runtime.listeners.length === 1 ? '' : 's'} · ${runtime.routeCount} route${runtime.routeCount === 1 ? '' : 's'} built from xps_config.json`,
+    impactSummary: `xps_config_lookup() resolved ${samples.length} sample request${samples.length === 1 ? '' : 's'} by listener → Host → longest req_path prefix. Each matched route executes file_serve, redirect, or reverse_proxy; unmatched paths (and directories without an index file) return 404. Edit the JSON in the Config Lab below to rebuild everything live.`,
+    impactTone: runtime.routeCount > 0 ? 'green' : 'amber',
+    metrics: [
+      {
+        id: 'servers',
+        label: 'SERVERS',
+        value: String(runtime.servers.length),
+        unit: 'servers',
+        sub: `${runtime.listeners.length} listener${runtime.listeners.length === 1 ? '' : 's'} attached`,
+        tone: 'blue',
+        provenance: 'derived',
+        provenanceNote: `Parsed from servers[] in xps_config.json (server_name "${runtime.serverName}").`,
+      },
+      {
+        id: 'routes',
+        label: 'ROUTES',
+        value: String(runtime.routeCount),
+        unit: 'routes',
+        sub: `${fileRoutes} file_serve · ${redirectRoutes} redirect · ${proxyRoutes} reverse_proxy`,
+        tone: 'green',
+        provenance: 'derived',
+        provenanceNote: 'Counted from every server block routes[] array in the live config.',
+      },
+      {
+        id: 'upstreams',
+        label: 'UPSTREAMS',
+        value: String(runtime.upstreamSlots),
+        sub: runtime.upstreams.length > 0 ? runtime.upstreams.join(' · ') : 'no reverse_proxy upstreams',
+        tone: runtime.upstreamSlots > 0 ? 'violet' : 'neutral',
+        provenance: 'derived',
+        provenanceNote: 'Total host:port upstream entries across reverse_proxy routes.',
+      },
+      {
+        id: 'config',
+        label: 'xps_config.json',
+        value: 'VALID',
+        sub: `server_name: "${runtime.serverName}"`,
+        tone: 'green',
+        provenance: 'derived',
+        provenanceNote: warningNote,
+      },
+    ],
+    events,
+    steps,
+    nodeStates: {
+      client: { status: 'active', badge: `${samples.length} sample request${samples.length === 1 ? '' : 's'}` },
+      servers: {
+        status: runtime.listeners.length > 0 ? 'healthy' : 'idle',
+        badge: `${runtime.listeners.length} bound · ${listenerPorts || 'none'}`,
+      },
+      config: { status: 'busy', badge: `${runtime.routeCount} routes checked` },
+      file: {
+        status: fileHits > 0 ? 'active' : fileRoutes > 0 ? 'healthy' : 'idle',
+        badge: fileRoutes > 0 ? `${fileRoutes} file_serve route${fileRoutes === 1 ? '' : 's'}` : 'not configured',
+      },
+      redirect: {
+        status: redirectHits > 0 ? 'active' : redirectRoutes > 0 ? 'healthy' : 'idle',
+        badge: redirectRoutes > 0 ? `${redirectRoutes} redirect route${redirectRoutes === 1 ? '' : 's'}` : 'not configured',
+      },
+      upstream: {
+        status: proxyHits > 0 ? 'active' : proxyRoutes > 0 ? 'healthy' : 'idle',
+        badge: proxyRoutes > 0 ? `${runtime.upstreams.length} upstream target${runtime.upstreams.length === 1 ? '' : 's'}` : 'not configured',
+      },
+    },
+    edgeStates: {
+      'c-servers': { status: 'flowing', tone: 'blue' },
+      'servers-config': { status: 'flowing', tone: 'blue' },
+      'config-file': fileHits > 0 ? { status: 'flowing', tone: 'green' } : { status: 'idle' },
+      'config-redirect': redirectHits > 0 ? { status: 'flowing', tone: 'amber' } : { status: 'idle' },
+      'config-upstream': proxyHits > 0 ? { status: 'flowing', tone: 'violet' } : { status: 'idle' },
     },
   }
 }

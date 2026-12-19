@@ -1339,6 +1339,139 @@ xps_buffer_t *xps_http_res_serialize(xps_http_res_t *http_res) {
     },
   },
   {
+    id: 16,
+    phase: 2,
+    phaseLabel: 'Phase 2 · HTTP & Config',
+    title: 'Config Module',
+    shortTitle: 'Config',
+    subtitle: 'xps_config.json builds every listener and route; longest-prefix lookup picks one.',
+    description:
+      'Stage 16 adds the xps_config module. At startup Parson parses xps_config.json into servers, listeners, hostnames, and routes, and every unique listener is attached to a core. For each HTTP request xps_config_lookup() matches the client listener and Host header, then picks the route with the longest req_path prefix and executes file_serve, redirect, or reverse_proxy — including a round-robin upstream list.',
+    bigIdea:
+      'The server stops being hard-coded: xps_config.json declares every port and route, and one longest-prefix lookup drives them all.',
+    port: '8001–8003',
+    docUrl: 'https://expserver.github.io/roadmap/phase-2/stage-16.html',
+    badge: 'CONFIG LAB',
+    concepts: [
+      'xps_config.json',
+      'Parson JSON parser',
+      'xps_config_lookup()',
+      'longest req_path prefix',
+      'REQ_FILE_SERVE / REQ_REDIRECT / REQ_REVERSE_PROXY',
+      '_all_listeners',
+    ],
+    learnItems: [
+      'How xps_config_create() parses xps_config.json into server, listener, and route structs with Parson',
+      'How duplicate listeners are merged into _all_listeners and attached to cores',
+      'How xps_config_lookup() matches the listener port, Host header, and longest req_path prefix',
+      'How file_serve, redirect, and reverse_proxy each execute once a route is selected',
+      'Why a directory without an index file returns 404 at this stage (Stage 17 adds directory browsing)',
+    ],
+    keyFiles: [
+      'src/config/xps_config.h',
+      'src/config/xps_config.c',
+      'src/lib/parson/parson.c',
+      'src/xps_config.json',
+      'src/core/xps_session.c',
+    ],
+    nodes: [
+      {
+        id: 'client',
+        label: 'HTTP Client',
+        sublabel: 'curl / browser',
+        kind: 'client',
+        x: 92,
+        y: 210,
+        pos3d: [-3.8, 0.05, 0],
+        role: 'Opens a TCP connection to one of the configured ports and sends an HTTP request.',
+      },
+      {
+        id: 'servers',
+        label: 'Listeners',
+        sublabel: 'core[0..N] · :8001–8003',
+        kind: 'server',
+        x: 272,
+        y: 210,
+        pos3d: [-2.0, 0.05, 0],
+        role: 'Each unique { host, port } listener in xps_config.json is bound once and attached to a core event loop.',
+      },
+      {
+        id: 'config',
+        label: 'xps_config_lookup()',
+        sublabel: 'listener → Host → req_path',
+        kind: 'core',
+        x: 462,
+        y: 210,
+        pos3d: [0, 0.05, 0],
+        structName: 'xps_config_lookup_t',
+        role: 'Finds the server whose listeners include the client port and whose hostnames match Host, then keeps the route with the longest matching req_path prefix.',
+      },
+      {
+        id: 'file',
+        label: 'file_serve',
+        sublabel: 'dir_path + index[]',
+        kind: 'file',
+        x: 700,
+        y: 92,
+        pos3d: [2.5, 1.5, -0.4],
+        role: 'Resolves the request under dir_path, tries each index file for directories, and streams the file with a 200 OK.',
+      },
+      {
+        id: 'redirect',
+        label: 'redirect',
+        sublabel: 'http_status_code + Location',
+        kind: 'redirect',
+        x: 700,
+        y: 210,
+        pos3d: [2.5, 0.05, 0],
+        role: 'Answers with the configured 3xx status and a Location header pointing at redirect_url.',
+      },
+      {
+        id: 'upstream',
+        label: 'reverse_proxy',
+        sublabel: 'upstreams host:port',
+        kind: 'upstream',
+        x: 700,
+        y: 328,
+        pos3d: [2.5, -1.4, 0.5],
+        role: 'Picks upstreams[round_robin_counter % N] and connects a new xps_upstream to it, piping bytes both ways.',
+      },
+    ],
+    edges: [
+      { id: 'c-servers', from: 'client', to: 'servers', label: 'TCP connect' },
+      { id: 'servers-config', from: 'servers', to: 'config', label: 'lookup(request)' },
+      { id: 'config-file', from: 'config', to: 'file', label: 'REQ_FILE_SERVE' },
+      { id: 'config-redirect', from: 'config', to: 'redirect', label: 'REQ_REDIRECT' },
+      { id: 'config-upstream', from: 'config', to: 'upstream', label: 'REQ_REVERSE_PROXY' },
+    ],
+    configLab: true,
+    legend: [
+      { label: 'request / lookup', tone: 'blue' },
+      { label: 'file_serve', tone: 'green' },
+      { label: 'redirect', tone: 'amber' },
+      { label: 'reverse_proxy', tone: 'violet' },
+      { label: '404 / parse error', tone: 'red' },
+    ],
+    snippet: {
+      filename: 'src/config/xps_config.c',
+      caption:
+        'xps_config_lookup() narrows by listener port and Host, then keeps the longest matching req_path prefix before dispatching the route type.',
+      code: `// 1. server block: listener port + Host header must match
+// 2. route block: longest req_path prefix wins
+if (str_starts_with(pathname, route->req_path) &&
+    route_len > best_match_len) {
+  best_match_len = route_len;
+  best_route = route;
+}
+
+switch (lookup->type) {
+  case REQ_FILE_SERVE:    /* dir_path + index -> xps_file */ break;
+  case REQ_REDIRECT:      /* http_status_code + redirect_url */ break;
+  case REQ_REVERSE_PROXY: /* upstreams[counter++ % N] */ break;
+}`,
+    },
+  },
+  {
     id: 20,
     phase: 3,
     phaseLabel: 'Phase 3 · Security & Scaling',
@@ -1346,11 +1479,11 @@ xps_buffer_t *xps_http_res_serialize(xps_http_res_t *http_res) {
     shortTitle: 'Load Balancing',
     subtitle: 'Distribute reverse-proxy requests with round_robin or ip_hash.',
     description:
-      'Preview of eXpServer Stage 20: xps_config_lookup() spreads incoming traffic across three upstream servers (localhost:3000–3002). Compare sequential round_robin against sticky ip_hash—and see what happens when Server C goes down.',
+      'eXpServer Stage 20: xps_config_lookup() spreads incoming traffic across three upstream servers (localhost:3000–3002). Compare sequential round_robin against sticky ip_hash—and see what happens when Server C goes down.',
     bigIdea: 'One front door for many upstreams — round_robin balances evenly, ip_hash keeps clients sticky.',
     port: '8002 → 3000–3002',
     docUrl: 'https://expserver.github.io/roadmap/phase-3/stage-20.html',
-    badge: 'PREVIEW',
+    badge: 'LIVE CONTROLS',
     concepts: ['round_robin', 'ip_hash', 'inet_pton()', 'xps_config_lookup()'],
     learnItems: [
       'How counter++ % N rotates requests sequentially across :3000, :3001, :3002',
@@ -1439,6 +1572,7 @@ xps_buffer_t *xps_http_res_serialize(xps_http_res_t *http_res) {
         defaultValue: 'healthy',
       },
     ],
+    configLab: true,
     presets: [
       {
         id: 'rr-ok',
