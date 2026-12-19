@@ -402,7 +402,7 @@ export function ConfigLab({ stageId, configText, onConfigTextChange }: ConfigLab
               <>
                 <CheckCircle2 size={11} />
                 <span>
-                  Parson parsed {runtime?.servers.length} server block{runtime?.servers.length === 1 ? '' : 's'} into{' '}
+                  Parser parsed {runtime?.servers.length} server block{runtime?.servers.length === 1 ? '' : 's'} into{' '}
                   {runtime?.listeners.length} listener{runtime?.listeners.length === 1 ? '' : 's'} and {runtime?.routeCount}{' '}
                   route{runtime?.routeCount === 1 ? '' : 's'}.
                   {warnings.length > 0 ? ` ${warnings.length} warning${warnings.length === 1 ? '' : 's'}: ${formatIssue(warnings[0])}` : ''}
