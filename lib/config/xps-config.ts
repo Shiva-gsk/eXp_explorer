@@ -850,6 +850,11 @@ export interface XpsResolvedResponse {
   listed: boolean
   filePath?: string
   matched?: XpsResolvedMatch
+  /**
+   * Server + route chosen by lookup before a later failure (403/404/502).
+   * Trace aid for the runtime diagram; `matched` remains unset on errors.
+   */
+  attempted?: XpsResolvedMatch
   upstream?: XpsUpstream & { index: number }
   trace: XpsTraceStep[]
   error?: 'no_listener' | 'no_hostname' | 'no_route' | 'forbidden' | 'not_found' | 'unknown_type'
@@ -1042,6 +1047,7 @@ export function resolveXpsRequest(
     detail: string,
     trace: XpsTraceStep[],
     extraHeaders?: Array<[string, string]>,
+    attempted?: XpsResolvedMatch,
   ): XpsResolvedResponse => {
     const body = errorBodyHtml(status, detail)
     const bodyBytes = body.length
@@ -1070,6 +1076,7 @@ export function resolveXpsRequest(
       trace,
       error,
       matched: undefined,
+      attempted,
     }
   }
 
@@ -1092,7 +1099,7 @@ export function resolveXpsRequest(
       tone: allowed ? 'green' : 'red',
     })
     if (!allowed) {
-      return finishError(403, 'forbidden', 'Access denied by ip_whitelist / ip_blacklist.', trace)
+      return finishError(403, 'forbidden', 'Access denied by ip_whitelist / ip_blacklist.', trace, undefined, match)
     }
   }
 
@@ -1139,7 +1146,7 @@ export function resolveXpsRequest(
   if (route.type === 'reverse_proxy') {
     const upstreams = route.upstreams
     if (upstreams.length === 0) {
-      return finishError(502, 'unknown_type', 'reverse_proxy route has no usable upstreams.', trace)
+      return finishError(502, 'unknown_type', 'reverse_proxy route has no usable upstreams.', trace, undefined, match)
     }
     const mode = route.load_balancing
     const usedCounter = route.rrCounter
@@ -1200,7 +1207,7 @@ export function resolveXpsRequest(
       detail: `"${relative}" escapes ${(route.dir_path ?? route.dir_canonical) || '.'} via .. → forbidden`,
       tone: 'red',
     })
-    return finishError(403, 'forbidden', 'Requested path escapes the configured directory.', trace)
+    return finishError(403, 'forbidden', 'Requested path escapes the configured directory.', trace, undefined, match)
   }
 
   const serveEntry = (entry: VirtualEntry, resolvedPath: string, listed: boolean, listingBody?: string) => {
@@ -1317,7 +1324,7 @@ export function resolveXpsRequest(
     })
   }
 
-  return finishError(404, 'not_found', 'The requested resource was not found.', trace)
+  return finishError(404, 'not_found', 'The requested resource was not found.', trace, undefined, match)
 }
 
 /* -------------------------------------------------------------------------- */
